@@ -127,7 +127,11 @@ async function exportUsageOnce() {
 async function exportRecentOnce() {
 	try {
 		const orgId = await getOrgId();
-		const res = await fetch(`/api/organizations/${orgId}/chat_conversations?limit=30`, { credentials: 'include' });
+		let res = await fetch(`/api/organizations/${orgId}/chat_conversations?limit=30`, { credentials: 'include' });
+		if (!res.ok) {
+			dbg('conversations fetch with limit FAILED, HTTP status', res.status, '- retrying without it');
+			res = await fetch(`/api/organizations/${orgId}/chat_conversations`, { credentials: 'include' });
+		}
 		if (!res.ok) {
 			dbg('conversations fetch FAILED, HTTP status', res.status);
 			return;
@@ -148,6 +152,13 @@ async function exportRecentOnce() {
 		dbg('recent export FAILED:', err && err.message ? err.message : err);
 	}
 }
+
+// The launcher's Refresh button (wrapper.js fires this event in the page).
+window.addEventListener('cut-refresh', () => {
+	dbg('refresh requested by the launcher');
+	exportUsageOnce();
+	exportRecentOnce();
+});
 
 setTimeout(exportRecentOnce, 5000);
 setInterval(exportRecentOnce, 2 * POLL_INTERVAL_MS);

@@ -94,7 +94,12 @@ func instanceDetails(name string) string {
 		parts = append(parts, usageText(name))
 	}
 	if !s.HideLastOpened {
-		parts = append(parts, lastOpenedText(s.LastOpened[name]))
+		if instanceRunning(launchable(name)) {
+			// Opened some time ago but still open: "7 hours ago" would read as closed.
+			parts = append(parts, "Open now")
+		} else {
+			parts = append(parts, lastOpenedText(s.LastOpened[name]))
+		}
 	}
 	return strings.Join(parts, "  •  ")
 }

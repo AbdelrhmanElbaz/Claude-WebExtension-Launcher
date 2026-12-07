@@ -49,6 +49,9 @@ type Instances struct {
 	// Recent returns an instance's latest conversations (newest first); enabled is
 	// false when the option is off (no button then). Optional.
 	Recent func(name string) (chats []RecentChat, enabled bool)
+	// Refresh asks the running instance name (all running ones if "") to read its usage
+	// and recent conversations again. It runs on a background goroutine. Optional.
+	Refresh func(name string)
 	// Sort and SetSort load and store the list's order ("", "opened", "name" or
 	// "usage"). Optional; without them the order isn't kept.
 	Sort    func() string
@@ -88,8 +91,8 @@ var sortChoices = []struct{ label, mode string }{
 }
 
 // rowShades gives n distinct background colors for the list's rows, from dark to light
-// in even steps, so each account is told apart at a glance. They follow the order the
-// instances were added in, so a row keeps its color when the list is sorted.
+// in even steps, so each row is told apart at a glance. They follow the rows' position,
+// so the colors stay top to bottom whatever the sort.
 func rowShades(n int) []color.NRGBA {
 	const lo, hi = 0x1B, 0x48 // darkest and lightest shade (the window is 0x26)
 	shades := make([]color.NRGBA, n)
@@ -146,9 +149,9 @@ func (w *window) showList() {
 		mode = w.inst.Sort()
 	}
 	rows := container.NewVBox()
-	ordered, original := sortedRows(list, mode)
+	ordered, _ := sortedRows(list, mode)
 	for i, inst := range ordered {
-		rows.Add(w.listRow(inst, shades[original[i]]))
+		rows.Add(w.listRow(inst, shades[i]))
 	}
 
 	// The order picker, top right of the heading.
@@ -173,7 +176,18 @@ func (w *window) showList() {
 			}
 		}
 	}
-	top := container.NewBorder(nil, nil, heading("Instances"), container.NewHBox(widget.NewLabel("Sort:"), picker))
+	var refresh fyne.CanvasObject = layout.NewSpacer()
+	if w.inst.Refresh != nil {
+		refresh = widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() {
+			w.refreshDetails() // what's already on disk, right away
+			w.background(func() {
+				w.inst.Refresh("")
+				time.Sleep(4 * time.Second) // the bridges answer within a few seconds
+				w.runOnUI(w.refreshDetails)
+			})
+		})
+	}
+	top := container.NewBorder(nil, nil, heading("Instances"), container.NewHBox(refresh, widget.NewLabel("Sort:"), picker))
 
 	settings := widget.NewButtonWithIcon("Launcher settings", theme.SettingsIcon(), w.showLauncherSettings)
 	gutter := theme.Size(theme.SizeNameScrollBar) // keeps the rows clear of the scrollbar
@@ -259,6 +273,7 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 // showRecent switches to inst's latest conversations (from the Usage Bridge). UI thread
 // only.
 func (w *window) showRecent(inst Instance) {
+	w.recentFor = inst.Name
 	chats, _ := w.inst.Recent(inst.Name)
 	list := container.NewVBox()
 	if len(chats) == 0 {
@@ -273,9 +288,23 @@ func (w *window) showRecent(inst Instance) {
 		list.Add(container.NewBorder(nil, nil, nil, ago, title))
 		list.Add(widget.NewSeparator())
 	}
+	buttons := container.NewHBox(widget.NewButton("Back", func() { w.recentFor = ""; w.showList() }))
+	if w.inst.Refresh != nil {
+		buttons.Add(widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() {
+			w.background(func() {
+				w.inst.Refresh(inst.Name)
+				time.Sleep(4 * time.Second)
+				w.runOnUI(func() {
+					if w.recentFor == inst.Name { // still on this screen
+						w.showRecent(inst)
+					}
+				})
+			})
+		}))
+	}
 	w.win.SetContent(screen(container.NewBorder(
 		heading("Recent conversations: "+inst.Display),
-		widget.NewButton("Back", w.showList),
+		buttons,
 		nil, nil,
 		container.NewVScroll(list),
 	)))

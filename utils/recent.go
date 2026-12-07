@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 )
 
 // Conversation is one of an account's recent chats.
@@ -33,4 +35,15 @@ func ReadRecent(instance string) (r Recent, ok bool) {
 // DeleteRecent forgets an instance's recent conversations.
 func DeleteRecent(instance string) {
 	os.Remove(filepath.Join(logDir(), "recent", instance+".json"))
+}
+
+// RequestRefresh asks a running instance to read its usage and recent conversations
+// again now: its wrapper.js watches refresh\<instance>.req and has the Usage Bridge
+// run. Nothing happens if the instance isn't running (the file is cleared at its start).
+func RequestRefresh(instance string) error {
+	dir := filepath.Join(logDir(), "refresh")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, instance+".req"), []byte(strconv.FormatInt(time.Now().UnixMilli(), 10)), 0644)
 }

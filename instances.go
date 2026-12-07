@@ -186,6 +186,21 @@ func instanceList() *gui.Instances {
 		},
 		Details: instanceDetails,
 		Recent:  recentConversations,
+		Refresh: func(name string) {
+			// Only running instances can answer; name "" means all of them.
+			names := []string{name}
+			if name == "" {
+				names = []string{mainInstanceName}
+				names = append(names, listedInstances()...)
+			}
+			for _, n := range names {
+				if instanceRunning(launchable(n)) {
+					if err := utils.RequestRefresh(n); err != nil {
+						fmt.Printf("Warning: could not ask %s to refresh: %v\n", n, err)
+					}
+				}
+			}
+		},
 		Sort:    func() string { return utils.LoadSettings().InstanceSort },
 		SetSort: func(mode string) {
 			if err := utils.UpdateSettings(func(s *utils.Settings) { s.InstanceSort = mode }); err != nil {

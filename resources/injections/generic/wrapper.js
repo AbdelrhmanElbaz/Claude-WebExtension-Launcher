@@ -463,6 +463,7 @@ app.on("web-contents-created", (event, contents) => {
                 updatedAt: Date.now(),
                 conversations,
             }));
+            console.log("[webext] Recent conversations saved:", conversations.length);
         } catch (err) {
             console.error("[webext] Failed to write recent conversations:", err);
         }
@@ -537,6 +538,26 @@ app.on("web-contents-created", (event, contents) => {
             setContextMenu.call(lastTray, rebuild(lastMenu));
         }
     }
+    // The launcher's Refresh button drops <LOCALAPPDATA>\\ClaudeWebExtLauncher\\refresh\\<instance>.req;
+    // when it shows up, tell the claude.ai pages to read usage and conversations again (the
+    // Usage Bridge listens for this event).
+    const refreshFile = path.join(process.env.LOCALAPPDATA || app.getPath("appData"), "ClaudeWebExtLauncher", "refresh", shownName + ".req");
+    try { fs.rmSync(refreshFile, { force: true }); } catch {} // a request from before this start is old
+    setInterval(() => {
+        try {
+            if (!fs.existsSync(refreshFile)) return;
+            fs.rmSync(refreshFile, { force: true });
+            const { webContents } = require("electron");
+            for (const wc of webContents.getAllWebContents()) {
+                if (!wc.isDestroyed() && /^https:\/\/([^/]*\.)?claude\.ai\//.test(wc.getURL())) {
+                    wc.executeJavaScript("window.dispatchEvent(new Event('cut-refresh'))").catch(() => {});
+                }
+            }
+            console.log("[webext] Refresh requested by the launcher");
+        } catch (err) {
+            console.error("[webext] Refresh request failed:", err);
+        }
+    }, 2000);
     console.log("[webext] Tray menu: instance name and usage lines");
 })();
 
