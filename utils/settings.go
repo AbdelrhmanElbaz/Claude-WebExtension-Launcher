@@ -40,6 +40,11 @@ type Settings struct {
 	// shown unless set).
 	HideUsage      bool `json:"hideUsage,omitempty"`
 	HideLastOpened bool `json:"hideLastOpened,omitempty"`
+	// HideRecent turns off the recent conversations button in the instance list (shown
+	// unless set).
+	HideRecent bool `json:"hideRecent,omitempty"`
+	// InstanceSort is how the list is ordered: "" (as added), "opened", "name" or "usage".
+	InstanceSort string `json:"instanceSort,omitempty"`
 	// LastOpened is when each instance was last launched (Unix milliseconds), by the name
 	// the list shows it under.
 	LastOpened map[string]int64 `json:"lastOpened,omitempty"`

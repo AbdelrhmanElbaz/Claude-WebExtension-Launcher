@@ -136,6 +136,7 @@ func deleteInstance(name string) error {
 		return fmt.Errorf("couldn't delete its %s folder: %w", companionSuffix, err)
 	}
 	utils.DeleteUsage(name)
+	utils.DeleteRecent(name)
 	if err := utils.DeleteNote(name); err != nil {
 		fmt.Printf("Warning: could not delete its notes: %v\n", err)
 	}
@@ -161,9 +162,14 @@ func deleteInstance(name string) error {
 func instanceList() *gui.Instances {
 	return &gui.Instances{
 		List: func() []gui.Instance {
+			lastOpened := utils.LoadSettings().LastOpened
 			list := []gui.Instance{{Name: mainInstanceName, Display: mainInstanceName}}
 			for _, name := range listedInstances() {
 				list = append(list, gui.Instance{Name: name, Display: name, Deletable: true})
+			}
+			for i := range list { // what the list's sort orders by
+				list[i].LastOpened = lastOpened[list[i].Name]
+				list[i].Usage5h = sortUsage(list[i].Name)
 			}
 			return list
 		},
@@ -179,6 +185,13 @@ func instanceList() *gui.Instances {
 			})
 		},
 		Details: instanceDetails,
+		Recent:  recentConversations,
+		Sort:    func() string { return utils.LoadSettings().InstanceSort },
+		SetSort: func(mode string) {
+			if err := utils.UpdateSettings(func(s *utils.Settings) { s.InstanceSort = mode }); err != nil {
+				fmt.Printf("Warning: could not save the sort order: %v\n", err)
+			}
+		},
 		Notes: func(name string) (string, string) {
 			n := utils.GetNote(name)
 			return n.Quick, n.Full

@@ -1,10 +1,13 @@
 package gui
 
 import (
+	"image/color"
+	"sort"
 	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
@@ -42,6 +45,20 @@ type Instances struct {
 	// (Markdown); SaveNotes stores them. Without both there's no Notes button.
 	Notes     func(name string) (quick, full string)
 	SaveNotes func(name, quick, full string) error
+
+	// Recent returns an instance's latest conversations (newest first); enabled is
+	// false when the option is off (no button then). Optional.
+	Recent func(name string) (chats []RecentChat, enabled bool)
+	// Sort and SetSort load and store the list's order ("", "opened", "name" or
+	// "usage"). Optional; without them the order isn't kept.
+	Sort    func() string
+	SetSort func(mode string)
+}
+
+// RecentChat is one line of an instance's recent conversations.
+type RecentChat struct {
+	Title string
+	Ago   string // "3 hours ago"
 }
 
 // Instance is one row of the list.
@@ -49,6 +66,70 @@ type Instance struct {
 	Name      string // what Launch/Delete/Settings take
 	Display   string
 	Deletable bool
+	// For sorting: when it was last launched (Unix ms, 0 never) and its 5-hour usage
+	// (-1: unknown).
+	LastOpened int64
+	Usage5h    float64
+}
+
+// Sort orders of the list, as stored.
+const (
+	sortAdded  = ""
+	sortOpened = "opened"
+	sortName   = "name"
+	sortUsage  = "usage"
+)
+
+var sortChoices = []struct{ label, mode string }{
+	{"Order added", sortAdded},
+	{"Last opened", sortOpened},
+	{"Name", sortName},
+	{"Lowest 5h usage", sortUsage},
+}
+
+// rowShades gives n distinct background colors for the list's rows, from dark to light
+// in even steps, so each account is told apart at a glance. They follow the order the
+// instances were added in, so a row keeps its color when the list is sorted.
+func rowShades(n int) []color.NRGBA {
+	const lo, hi = 0x1B, 0x48 // darkest and lightest shade (the window is 0x26)
+	shades := make([]color.NRGBA, n)
+	for i := range shades {
+		v := lo
+		if n > 1 {
+			v = lo + (hi-lo)*i/(n-1)
+		}
+		shades[i] = color.NRGBA{R: uint8(v + 1), G: uint8(v), B: uint8(v - 2), A: 0xFF}
+	}
+	return shades
+}
+
+// sortedRows returns list ordered by mode (stable, so ties stay in the order added),
+// with each instance's index in the original order alongside.
+func sortedRows(list []Instance, mode string) (rows []Instance, shade []int) {
+	idx := make([]int, len(list))
+	for i := range idx {
+		idx[i] = i
+	}
+	less := func(a, b Instance) bool { return false }
+	switch mode {
+	case sortOpened:
+		less = func(a, b Instance) bool { return a.LastOpened > b.LastOpened }
+	case sortName:
+		less = func(a, b Instance) bool { return strings.ToLower(a.Display) < strings.ToLower(b.Display) }
+	case sortUsage:
+		// Unknown (-1) goes last: it says nothing about the account being free.
+		less = func(a, b Instance) bool {
+			if (a.Usage5h < 0) != (b.Usage5h < 0) {
+				return a.Usage5h >= 0
+			}
+			return a.Usage5h < b.Usage5h
+		}
+	}
+	sort.SliceStable(idx, func(x, y int) bool { return less(list[idx[x]], list[idx[y]]) })
+	for _, i := range idx {
+		rows = append(rows, list[i])
+	}
+	return rows, idx
 }
 
 const maxNameLength = 32
@@ -58,22 +139,53 @@ func (w *window) showList() {
 	w.notes = map[string]*widget.Label{}
 	w.details = map[string]*widget.Label{}
 	w.startDetailsRefresh()
-	rows := container.NewVBox()
-	for _, inst := range w.inst.List() {
-		rows.Add(w.listRow(inst))
+	list := w.inst.List()
+	shades := rowShades(len(list))
+	mode := ""
+	if w.inst.Sort != nil {
+		mode = w.inst.Sort()
 	}
+	rows := container.NewVBox()
+	ordered, original := sortedRows(list, mode)
+	for i, inst := range ordered {
+		rows.Add(w.listRow(inst, shades[original[i]]))
+	}
+
+	// The order picker, top right of the heading.
+	labels := make([]string, len(sortChoices))
+	current := sortChoices[0].label
+	for i, c := range sortChoices {
+		labels[i] = c.label
+		if c.mode == mode {
+			current = c.label
+		}
+	}
+	picker := widget.NewSelect(labels, nil)
+	picker.SetSelected(current)
+	picker.OnChanged = func(label string) {
+		for _, c := range sortChoices {
+			if c.label == label {
+				if w.inst.SetSort != nil {
+					w.inst.SetSort(c.mode)
+				}
+				w.showList()
+				return
+			}
+		}
+	}
+	top := container.NewBorder(nil, nil, heading("Instances"), container.NewHBox(widget.NewLabel("Sort:"), picker))
 
 	settings := widget.NewButtonWithIcon("Launcher settings", theme.SettingsIcon(), w.showLauncherSettings)
 	gutter := theme.Size(theme.SizeNameScrollBar) // keeps the rows clear of the scrollbar
 	w.win.SetContent(screen(container.NewBorder(
-		heading("Instances"),
+		top,
 		container.NewHBox(widget.NewButtonWithIcon("Add instance", theme.ContentAddIcon(), w.showAdd), layout.NewSpacer(), settings),
 		nil, nil,
 		container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, gutter), rows)),
 	)))
 }
 
-func (w *window) listRow(inst Instance) fyne.CanvasObject {
+func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 	name := widget.NewLabel(inst.Display)
 	name.TextStyle.Bold = true
 	w.mu.Lock()
@@ -115,6 +227,13 @@ func (w *window) listRow(inst Instance) fyne.CanvasObject {
 		b.Importance = widget.LowImportance
 		buttons.Add(b)
 	}
+	if w.inst.Recent != nil {
+		if _, enabled := w.inst.Recent(inst.Name); enabled {
+			b := widget.NewButtonWithIcon("", theme.HistoryIcon(), func() { w.showRecent(inst) })
+			b.Importance = widget.LowImportance
+			buttons.Add(b)
+		}
+	}
 	if w.inst.Settings != nil && w.inst.Settings(inst.Name) != nil {
 		b := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() { w.showSettings(inst) })
 		b.Importance = widget.LowImportance
@@ -130,7 +249,36 @@ func (w *window) listRow(inst Instance) fyne.CanvasObject {
 	// Labels pad their text, which on top of the box's gap would space the name and its
 	// note far apart: overlap that padding instead.
 	label := container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), name, details, quickNote, note)
-	return container.NewBorder(nil, nil, nil, container.NewCenter(buttons), container.NewVBox(layout.NewSpacer(), label, layout.NewSpacer()))
+	row := container.NewBorder(nil, nil, nil, container.NewCenter(buttons), container.NewVBox(layout.NewSpacer(), label, layout.NewSpacer()))
+	// Each row on its own shade of dark (see rowShades).
+	bg := canvas.NewRectangle(shade)
+	bg.CornerRadius = 8
+	return container.NewStack(bg, container.NewPadded(row))
+}
+
+// showRecent switches to inst's latest conversations (from the Usage Bridge). UI thread
+// only.
+func (w *window) showRecent(inst Instance) {
+	chats, _ := w.inst.Recent(inst.Name)
+	list := container.NewVBox()
+	if len(chats) == 0 {
+		list.Add(dim("Nothing read from this account yet. Launch it once and give it a minute."))
+	}
+	for _, c := range chats {
+		title := widget.NewLabel(c.Title)
+		title.Truncation = fyne.TextTruncateEllipsis
+		ago := widget.NewLabel(c.Ago)
+		ago.Importance = widget.LowImportance
+		ago.SizeName = theme.SizeNameCaptionText
+		list.Add(container.NewBorder(nil, nil, nil, ago, title))
+		list.Add(widget.NewSeparator())
+	}
+	w.win.SetContent(screen(container.NewBorder(
+		heading("Recent conversations: "+inst.Display),
+		widget.NewButton("Back", w.showList),
+		nil, nil,
+		container.NewVScroll(list),
+	)))
 }
 
 // setNote sets an instance's note in the list, keeping it across list rebuilds.

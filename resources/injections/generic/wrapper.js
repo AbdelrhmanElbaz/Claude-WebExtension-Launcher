@@ -188,6 +188,17 @@ function setupPolyfills() {
             return;
         }
 
+        // Usage bridge: the latest conversations, {conversations:[{id,title,updatedAt}]}
+        if (message.startsWith("CUT_RECENT:")) {
+            try {
+                const data = JSON.parse(message.substring("CUT_RECENT:".length));
+                if (typeof globalThis.__cutRecentBridge === "function") globalThis.__cutRecentBridge(data);
+            } catch (err) {
+                console.error("[Node] Bad CUT_RECENT message:", err);
+            }
+            return;
+        }
+
         // Alarm polyfill
         if (message.startsWith("CUT_ALARM:")) {
             console.log("[Node] Alarm command received:", message);
@@ -365,7 +376,13 @@ app.on("web-contents-created", (event, contents) => {
         return;
     }
     const usageURL = /\/api\/organizations\/[^/?]+\/usage(?:\?|$)/;
-    const usage = { fiveHour: null, weekly: null };
+    const usage = { fiveHour: null, weekly: null, fiveHourResetsAt: null, weeklyResetsAt: null };
+    // resets_at arrives as an ISO string from the API, or as milliseconds from the bridge.
+    const toMs = v => {
+        if (typeof v === "number" && v > 0) return v;
+        const t = typeof v === "string" ? Date.parse(v) : NaN;
+        return Number.isNaN(t) ? null : t;
+    };
     let lastRequest = 0; // only the newest request's answer counts (e.g. after an org switch)
 
     const fetch = net.fetch;
@@ -383,6 +400,9 @@ app.on("web-contents-created", (event, contents) => {
                     const byKind = kind => limits.find(l => l?.kind === kind)?.percent;
                     usage.fiveHour = data?.five_hour?.utilization ?? byKind("session") ?? null;
                     usage.weekly = data?.seven_day?.utilization ?? byKind("weekly_all") ?? null;
+                    const resetOf = kind => limits.find(l => l?.kind === kind)?.resets_at;
+                    usage.fiveHourResetsAt = toMs(data?.five_hour?.resets_at ?? resetOf("session"));
+                    usage.weeklyResetsAt = toMs(data?.seven_day?.resets_at ?? resetOf("weekly_all"));
                     writeUsageSnapshot();
                     refresh(); // Claude may have rebuilt its menu before this was read
                 });
@@ -406,6 +426,9 @@ app.on("web-contents-created", (event, contents) => {
                 updatedAt: Date.now(),
                 fiveHour: typeof usage.fiveHour === "number" ? usage.fiveHour : null,
                 weekly: typeof usage.weekly === "number" ? usage.weekly : null,
+                // So the list can show 0% once a limit has reset, even if this instance isn't running.
+                fiveHourResetsAt: usage.fiveHourResetsAt,
+                weeklyResetsAt: usage.weeklyResetsAt,
             }));
         } catch (err) {
             console.error("[webext] Failed to write usage snapshot:", err);
@@ -417,8 +440,32 @@ app.on("web-contents-created", (event, contents) => {
         const num = v => (typeof v === "number" ? v : null);
         usage.fiveHour = num(data?.limits?.session?.percentage);
         usage.weekly = num(data?.limits?.weekly?.percentage);
+        usage.fiveHourResetsAt = toMs(data?.limits?.session?.resetsAt);
+        usage.weeklyResetsAt = toMs(data?.limits?.weekly?.resetsAt);
         writeUsageSnapshot();
         refresh();
+    };
+
+    // Called from the CUT_RECENT console bridge: the account's latest conversations, kept in
+    // <LOCALAPPDATA>\ClaudeWebExtLauncher\recent\<instance>.json (see utils/recent.go).
+    globalThis.__cutRecentBridge = data => {
+        try {
+            const list = Array.isArray(data?.conversations) ? data.conversations : [];
+            const conversations = list.slice(0, 5).map(c => ({
+                id: String(c?.id ?? ""),
+                title: String(c?.title ?? "").slice(0, 200),
+                updatedAt: toMs(c?.updatedAt) ?? 0,
+            }));
+            const dir = path.join(process.env.LOCALAPPDATA || app.getPath("appData"), "ClaudeWebExtLauncher", "recent");
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(path.join(dir, shownName + ".json"), JSON.stringify({
+                instance: shownName,
+                updatedAt: Date.now(),
+                conversations,
+            }));
+        } catch (err) {
+            console.error("[webext] Failed to write recent conversations:", err);
+        }
     };
 
     // copyItem turns a built MenuItem back into a template (keeping its click handler).

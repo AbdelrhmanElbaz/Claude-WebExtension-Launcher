@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"claude-webext-patcher/gui"
 	"claude-webext-patcher/utils"
 )
 
@@ -69,8 +70,10 @@ func usageText(name string) string {
 		}
 		return fmt.Sprintf("%s %.0f%%", label, *v)
 	}
-	text := "Usage: " + pct("5h", u.FiveHour) + " · " + pct("7d", u.Weekly)
-	if u.Age() > usageStaleAfter {
+	// A limit that has reset since the reading shows 0%, not the old number.
+	five, week, reset := u.Current(time.Now())
+	text := "Usage: " + pct("5h", five) + " · " + pct("7d", week)
+	if !reset && u.Age() > usageStaleAfter {
 		text += " (" + agoText(u.Age()) + ")"
 	}
 	return text
@@ -94,4 +97,41 @@ func instanceDetails(name string) string {
 		parts = append(parts, lastOpenedText(s.LastOpened[name]))
 	}
 	return strings.Join(parts, "  •  ")
+}
+
+// sortUsage is what the "usage" sort orders by: the 5-hour percentage as it stands now,
+// or -1 when there's no reading.
+func sortUsage(name string) float64 {
+	u, ok := utils.ReadUsage(name)
+	if !ok {
+		return -1
+	}
+	five, _, _ := u.Current(time.Now())
+	if five == nil {
+		return -1
+	}
+	return *five
+}
+
+// recentConversations is an instance's latest chats for the list's Recent screen (at
+// most 5, newest first); enabled is false when the option is off.
+func recentConversations(name string) (chats []gui.RecentChat, enabled bool) {
+	if utils.LoadSettings().HideRecent {
+		return nil, false
+	}
+	r, ok := utils.ReadRecent(name)
+	if !ok {
+		return nil, true
+	}
+	for _, c := range r.Conversations {
+		if len(chats) == 5 {
+			break
+		}
+		title := strings.Join(strings.Fields(c.Title), " ")
+		if title == "" {
+			title = "(untitled)"
+		}
+		chats = append(chats, gui.RecentChat{Title: title, Ago: agoText(time.Since(time.UnixMilli(c.UpdatedAt)))})
+	}
+	return chats, true
 }

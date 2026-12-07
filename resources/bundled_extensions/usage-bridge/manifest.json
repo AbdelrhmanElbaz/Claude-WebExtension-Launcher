@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Launcher Usage Bridge",
-  "version": "1.0",
+  "version": "1.1",
   "description": "Exports usage data (and future: recent conversations/projects) to the launcher. Fully independent of the Usage Tracker extension.",
   "content_scripts": [
     {

@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the current version of the application
-const Version = "4.4.1"
+const Version = "4.5.0"
 
 // The main instance is the one used when --instance is not given. Only it shares
 // Cowork/Code sessions with the official install; other instances stay isolated (see
@@ -592,6 +592,7 @@ func launcherSettings(title string, subtitle []string) *gui.Setup {
 	repatchOnce := add("Patch Claude again on the next launch (no update, no download)", settings.RepatchOnce)
 	showUsage := add("Show usage (5h / weekly) in the instance list", !settings.HideUsage)
 	showLastOpened := add("Show when each instance was last opened", !settings.HideLastOpened)
+	showRecent := add("Show each account's last 5 conversations (button in the instance list)", !settings.HideRecent)
 	// Without the list, the main instance's launch options (which the list has in its
 	// own settings) are here. Not on the first run, which is kept to the basics.
 	var launch *launchOptions
@@ -622,6 +623,7 @@ func launcherSettings(title string, subtitle []string) *gui.Setup {
 				s.RepatchOnce = checked[repatchOnce]
 				s.HideUsage = !checked[showUsage]
 				s.HideLastOpened = !checked[showLastOpened]
+				s.HideRecent = !checked[showRecent]
 			})
 			if err != nil {
 				fmt.Printf("Warning: could not save settings: %v\n", err)

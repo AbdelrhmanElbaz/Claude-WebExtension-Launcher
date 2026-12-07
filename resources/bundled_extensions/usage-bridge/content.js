@@ -121,6 +121,37 @@ async function exportUsageOnce() {
 	}
 }
 
+// Latest conversations of this account, for the launcher's "Recent conversations" screen.
+// The list endpoint returns the account's chats; we sort by updated_at ourselves so the
+// five we keep are the newest whatever order the server used.
+async function exportRecentOnce() {
+	try {
+		const orgId = await getOrgId();
+		const res = await fetch(`/api/organizations/${orgId}/chat_conversations?limit=30`, { credentials: 'include' });
+		if (!res.ok) {
+			dbg('conversations fetch FAILED, HTTP status', res.status);
+			return;
+		}
+		const raw = await res.json();
+		const list = Array.isArray(raw) ? raw : Array.isArray(raw.data) ? raw.data : [];
+		const conversations = list
+			.map((c) => ({
+				id: c.uuid || c.id || '',
+				title: c.name || c.title || '',
+				updatedAt: Date.parse(c.updated_at || c.created_at || '') || 0,
+			}))
+			.sort((a, b) => b.updatedAt - a.updatedAt)
+			.slice(0, 5);
+		console.log('CUT_RECENT:' + JSON.stringify({ conversations }));
+		dbg('CUT_RECENT sent,', conversations.length, 'conversations');
+	} catch (err) {
+		dbg('recent export FAILED:', err && err.message ? err.message : err);
+	}
+}
+
+setTimeout(exportRecentOnce, 5000);
+setInterval(exportRecentOnce, 2 * POLL_INTERVAL_MS);
+
 // Export once shortly after the page settles, then keep polling as a
 // baseline (covers accounts without usage-tracker installed, and the
 // resetsAt/orgId fields that only come from the real API).
