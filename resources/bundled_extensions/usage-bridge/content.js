@@ -103,6 +103,23 @@ function applyDomOverride(normalized) {
 	return normalized;
 }
 
+// An account that hasn't been used lately has no active limit windows: the API then
+// reports no limits at all (and the Usage Tracker's sidebar says "Send a message to see
+// your current limits"). That means nothing is used, so the launcher gets 0%, not "no
+// reading". A weekly figure that is missing while the 5-hour one is reported stays
+// unknown. Only an answer that looks like a usage response counts: an error body or a
+// failed request doesn't.
+function fillIdleLimits(raw, normalized) {
+	if (!raw || typeof raw !== 'object' || !('limits' in raw || 'five_hour' in raw || 'seven_day' in raw)) return normalized;
+	const isNum = (l) => l && typeof l.percentage === 'number';
+	const hasSession = isNum(normalized.limits.session);
+	const hasWeekly = isNum(normalized.limits.weekly);
+	if (!hasSession) normalized.limits.session = { percentage: 0, resetsAt: null };
+	if (!hasSession && !hasWeekly) normalized.limits.weekly = { percentage: 0, resetsAt: null };
+	if (!hasSession) dbg('no active limits reported: counting as 0% used');
+	return normalized;
+}
+
 async function exportUsageOnce() {
 	try {
 		const orgId = await getOrgId();
@@ -112,7 +129,7 @@ async function exportUsageOnce() {
 			return;
 		}
 		const raw = await res.json();
-		const normalized = applyDomOverride(normalize(raw, orgId));
+		const normalized = fillIdleLimits(raw, applyDomOverride(normalize(raw, orgId)));
 		dbg('org', orgId, '| session', JSON.stringify(normalized.limits.session), '| weekly', JSON.stringify(normalized.limits.weekly));
 		console.log('CUT_USAGE:' + JSON.stringify(normalized));
 		dbg('CUT_USAGE sent');
