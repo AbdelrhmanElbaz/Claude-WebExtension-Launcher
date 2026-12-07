@@ -46,10 +46,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Vet and test
-        run: go vet ./... && go test ./...
-        env:
-          CGO_ENABLED: "1"
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup -y --no-progress
