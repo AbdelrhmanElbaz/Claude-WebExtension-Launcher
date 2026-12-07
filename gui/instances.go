@@ -90,18 +90,19 @@ var sortChoices = []struct{ label, mode string }{
 	{"Lowest 5h usage", sortUsage},
 }
 
-// rowShades gives n distinct background colors for the list's rows, from dark to light
-// in even steps, so each row is told apart at a glance. They follow the rows' position,
-// so the colors stay top to bottom whatever the sort.
+// rowShades gives the rows' background colors: dark, less dark, dark, less dark... so
+// neighbouring rows are told apart at a glance. They follow the rows' position, so the
+// pattern stays the same whatever the sort.
 func rowShades(n int) []color.NRGBA {
-	const lo, hi = 0x1B, 0x48 // darkest and lightest shade (the window is 0x26)
+	dark := color.NRGBA{R: 0x1D, G: 0x1D, B: 0x1B, A: 0xFF}
+	light := color.NRGBA{R: 0x38, G: 0x37, B: 0x34, A: 0xFF}
 	shades := make([]color.NRGBA, n)
 	for i := range shades {
-		v := lo
-		if n > 1 {
-			v = lo + (hi-lo)*i/(n-1)
+		if i%2 == 0 {
+			shades[i] = dark
+		} else {
+			shades[i] = light
 		}
-		shades[i] = color.NRGBA{R: uint8(v + 1), G: uint8(v), B: uint8(v - 2), A: 0xFF}
 	}
 	return shades
 }
@@ -141,6 +142,8 @@ const maxNameLength = 32
 func (w *window) showList() {
 	w.notes = map[string]*widget.Label{}
 	w.details = map[string]*widget.Label{}
+	w.lastChat = map[string]*widget.Label{}
+	w.recent = nil
 	w.startDetailsRefresh()
 	list := w.inst.List()
 	shades := rowShades(len(list))
@@ -179,24 +182,66 @@ func (w *window) showList() {
 	var refresh fyne.CanvasObject = layout.NewSpacer()
 	if w.inst.Refresh != nil {
 		refresh = widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() {
-			w.refreshDetails() // what's already on disk, right away
-			w.background(func() {
-				w.inst.Refresh("")
-				time.Sleep(4 * time.Second) // the bridges answer within a few seconds
-				w.runOnUI(w.refreshDetails)
-			})
+			w.reloadView() // what's on disk now: re-reads last opened and re-sorts
+			w.autoRefresh("", 0)
 		})
 	}
 	top := container.NewBorder(nil, nil, heading("Instances"), container.NewHBox(refresh, widget.NewLabel("Sort:"), picker))
 
 	settings := widget.NewButtonWithIcon("Launcher settings", theme.SettingsIcon(), w.showLauncherSettings)
 	gutter := theme.Size(theme.SizeNameScrollBar) // keeps the rows clear of the scrollbar
-	w.win.SetContent(screen(container.NewBorder(
+	content := screen(container.NewBorder(
 		top,
 		container.NewHBox(widget.NewButtonWithIcon("Add instance", theme.ContentAddIcon(), w.showAdd), layout.NewSpacer(), settings),
 		nil, nil,
 		container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, gutter), rows)),
-	)))
+	))
+	w.listContent = content
+	w.win.SetContent(content)
+}
+
+// reloadView redraws the list, or the recent conversations, if that's what is on screen
+// (and nothing else: a notes or settings screen has text the user is typing). UI thread
+// only.
+func (w *window) reloadView() {
+	switch {
+	case w.listContent != nil && w.win.Content() == w.listContent:
+		w.showList()
+	case w.recent != nil && w.recentContent != nil && w.win.Content() == w.recentContent:
+		w.showRecent(*w.recent)
+	}
+}
+
+// autoRefresh asks the running instance name ("" for all) to read its usage and chats
+// again, after each of the delays, and redraws what's on screen a few seconds later when
+// the answer is on disk. It doesn't hold up closing the window.
+func (w *window) autoRefresh(name string, delays ...time.Duration) {
+	if w.inst.Refresh == nil {
+		return
+	}
+	go func() {
+		for _, d := range delays {
+			time.Sleep(d)
+			if w.s.isClosed() {
+				return
+			}
+			w.inst.Refresh(name)
+			time.Sleep(4 * time.Second) // the bridge answers within a few seconds
+			w.runOnUI(w.reloadView)
+		}
+	}()
+}
+
+// lastChatText is the "Last chat" line of a row, or "" when there's nothing to show.
+func (w *window) lastChatText(name string) string {
+	if w.inst.Recent == nil {
+		return ""
+	}
+	chats, enabled := w.inst.Recent(name)
+	if !enabled || len(chats) == 0 {
+		return ""
+	}
+	return "Last chat: " + chats[0].Title + " (" + chats[0].Ago + ")"
 }
 
 func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
@@ -222,6 +267,14 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 	details.Hidden = details.Text == ""
 	w.details[inst.Name] = details
 
+	// The latest conversation of the account (from the Usage Bridge).
+	lastChat := widget.NewLabel(w.lastChatText(inst.Name))
+	lastChat.Importance = widget.LowImportance
+	lastChat.SizeName = theme.SizeNameCaptionText
+	lastChat.Truncation = fyne.TextTruncateEllipsis
+	lastChat.Hidden = lastChat.Text == ""
+	w.lastChat[inst.Name] = lastChat
+
 	// The quick note, on one line.
 	quickNote := widget.NewLabel("")
 	if w.inst.Notes != nil {
@@ -243,7 +296,7 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 	}
 	if w.inst.Recent != nil {
 		if _, enabled := w.inst.Recent(inst.Name); enabled {
-			b := widget.NewButtonWithIcon("", theme.HistoryIcon(), func() { w.showRecent(inst) })
+			b := widget.NewButtonWithIcon("", theme.HistoryIcon(), func() { w.showRecent(inst); w.autoRefresh(inst.Name, 0) })
 			b.Importance = widget.LowImportance
 			buttons.Add(b)
 		}
@@ -262,7 +315,7 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 
 	// Labels pad their text, which on top of the box's gap would space the name and its
 	// note far apart: overlap that padding instead.
-	label := container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), name, details, quickNote, note)
+	label := container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), name, details, lastChat, quickNote, note)
 	row := container.NewBorder(nil, nil, nil, container.NewCenter(buttons), container.NewVBox(layout.NewSpacer(), label, layout.NewSpacer()))
 	// Each row on its own shade of dark (see rowShades).
 	bg := canvas.NewRectangle(shade)
@@ -273,7 +326,7 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 // showRecent switches to inst's latest conversations (from the Usage Bridge). UI thread
 // only.
 func (w *window) showRecent(inst Instance) {
-	w.recentFor = inst.Name
+	w.recent = &inst
 	chats, _ := w.inst.Recent(inst.Name)
 	list := container.NewVBox()
 	if len(chats) == 0 {
@@ -288,26 +341,24 @@ func (w *window) showRecent(inst Instance) {
 		list.Add(container.NewBorder(nil, nil, nil, ago, title))
 		list.Add(widget.NewSeparator())
 	}
-	buttons := container.NewHBox(widget.NewButton("Back", func() { w.recentFor = ""; w.showList() }))
+	buttons := container.NewHBox(widget.NewButton("Back", func() {
+		w.showList()
+		w.autoRefresh("", 0) // the list shows what the accounts have now
+	}))
 	if w.inst.Refresh != nil {
 		buttons.Add(widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() {
-			w.background(func() {
-				w.inst.Refresh(inst.Name)
-				time.Sleep(4 * time.Second)
-				w.runOnUI(func() {
-					if w.recentFor == inst.Name { // still on this screen
-						w.showRecent(inst)
-					}
-				})
-			})
+			w.reloadView()
+			w.autoRefresh(inst.Name, 0)
 		}))
 	}
-	w.win.SetContent(screen(container.NewBorder(
+	content := screen(container.NewBorder(
 		heading("Recent conversations: "+inst.Display),
 		buttons,
 		nil, nil,
 		container.NewVScroll(list),
-	)))
+	))
+	w.recentContent = content
+	w.win.SetContent(content)
 }
 
 // setNote sets an instance's note in the list, keeping it across list rebuilds.
@@ -345,6 +396,8 @@ func (w *window) launch(name string) {
 			return
 		}
 		w.setNote(name, "Started")
+		// Claude takes a while to load; read its usage and chats once it has.
+		w.autoRefresh(name, 12*time.Second, 30*time.Second)
 	})
 }
 
@@ -481,6 +534,15 @@ func (w *window) startDetailsRefresh() {
 
 // refreshDetails rereads every row's details. UI thread only.
 func (w *window) refreshDetails() {
+	for name, l := range w.lastChat {
+		text := w.lastChatText(name)
+		l.SetText(text)
+		if text == "" {
+			l.Hide()
+		} else {
+			l.Show()
+		}
+	}
 	for name, l := range w.details {
 		text := w.inst.Details(name)
 		l.SetText(text)

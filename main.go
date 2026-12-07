@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the current version of the application
-const Version = "4.5.1"
+const Version = "4.6.0"
 
 // The main instance is the one used when --instance is not given. Only it shares
 // Cowork/Code sessions with the official install; other instances stay isolated (see
@@ -164,7 +164,7 @@ func main() {
 		os.Exit(0)
 	}
 	exit(gui.Run(gui.Options{
-		Title:     "Claude WebExtension Launcher",
+		Title:     "Claude Bridge",
 		Rows:      rows,
 		LogPath:   opts.logPath,
 		Setup:     firstRunSetup(*showSetup),
@@ -182,7 +182,7 @@ func main() {
 // downloaded, patched and has current extensions (via the worker), then start it.
 // Every step is mirrored to the checklist through ui.
 func runLauncher(o launcherOptions) error {
-	fmt.Printf("Claude WebExtension Launcher %s, %s\n", Version, time.Now().Format(time.RFC1123))
+	fmt.Printf("Claude Bridge %s, %s\n", Version, time.Now().Format(time.RFC1123))
 	platformSetup(o.installedFrom)
 	if o.installedFrom != "" {
 		refreshShortcuts() // they may point at the copy that handed over
@@ -561,7 +561,7 @@ func firstRunSetup(force bool) *gui.Setup {
 			"The launcher's own shortcuts, and whether it manages multiple instances.",
 		})
 	}
-	return launcherSettings("Welcome to the WebExtension Launcher", []string{
+	return launcherSettings("Welcome to Claude Bridge", []string{
 		"A couple of choices before the first launch.",
 		"You can change them later by running the launcher with --show-setup.",
 	})

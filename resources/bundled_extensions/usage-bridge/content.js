@@ -160,6 +160,42 @@ window.addEventListener('cut-refresh', () => {
 	exportRecentOnce();
 });
 
+// A "Bridge" button inside Claude: next to the Usage Tracker's bars in the sidebar when
+// they're there, else floating in the sidebar's corner. It re-reads usage and conversations
+// right now and says when it last did.
+const bridgeStartedAt = Date.now();
+function installBridgeButton() {
+	const bars = document.querySelector('.ut-bars-container');
+	let btn = document.getElementById('cut-bridge-btn');
+	if (!btn) {
+		if (!bars && Date.now() - bridgeStartedAt < 15000) return; // give the sidebar time first
+		btn = document.createElement('button');
+		btn.id = 'cut-bridge-btn';
+		btn.type = 'button';
+		btn.textContent = '↻ Bridge';
+		btn.title = 'Send usage and the latest conversations to the launcher now';
+		btn.style.cssText = 'font:inherit;font-size:12px;cursor:pointer;padding:2px 10px;margin:4px 8px;border-radius:8px;' +
+			'border:1px solid currentColor;background:transparent;color:inherit;opacity:.75;';
+		btn.addEventListener('click', async () => {
+			btn.disabled = true;
+			btn.textContent = '↻ …';
+			await Promise.all([exportUsageOnce(), exportRecentOnce()]);
+			btn.disabled = false;
+			btn.textContent = '↻ Bridge ✓ ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		});
+	}
+	if (bars && bars.parentElement) {
+		if (btn.parentElement !== bars.parentElement) {
+			btn.style.position = '';
+			bars.parentElement.insertBefore(btn, bars.nextSibling);
+		}
+	} else if (!btn.isConnected) {
+		btn.style.cssText += 'position:fixed;left:8px;bottom:64px;z-index:9999;';
+		document.body.appendChild(btn);
+	}
+}
+setInterval(installBridgeButton, 3000);
+
 setTimeout(exportRecentOnce, 5000);
 setInterval(exportRecentOnce, 2 * POLL_INTERVAL_MS);
 

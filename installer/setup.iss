@@ -24,7 +24,7 @@
   #define OutDir "..\builds"
 #endif
 
-#define AppName "Claude Desktop (Extended)"
+#define AppName "Claude Bridge"
 #define ExeName "Claude_WebExtension_Launcher.exe"
 
 [Setup]

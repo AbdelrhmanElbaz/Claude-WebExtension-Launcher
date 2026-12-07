@@ -54,7 +54,7 @@ func runUninstall(debug bool) int {
 	}
 	stop, _ := utils.StartLog(logPath, true, console)
 	defer stop()
-	fmt.Printf("Claude WebExtension Launcher %s: uninstall, %s\n", Version, time.Now().Format(time.RFC1123))
+	fmt.Printf("Claude Bridge %s: uninstall, %s\n", Version, time.Now().Format(time.RFC1123))
 
 	// Asked through ui like any other question: in the window or the terminal. If the
 	// window can't open, the answer is -1, which cancels.
