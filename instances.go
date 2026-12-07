@@ -184,8 +184,10 @@ func instanceList() *gui.Instances {
 				}
 			})
 		},
-		Details: instanceDetails,
-		Recent:  recentConversations,
+		LastOpened: instanceLastOpened,
+		Usage:      instanceUsage,
+		FontScales: func() map[string]int { return utils.LoadSettings().FontScales },
+		Recent:     recentConversations,
 		Refresh: func(name string) {
 			// Only running instances can answer; name "" means all of them.
 			names := []string{name}
@@ -201,7 +203,7 @@ func instanceList() *gui.Instances {
 				}
 			}
 		},
-		Sort:    func() string { return utils.LoadSettings().InstanceSort },
+		Sort: func() string { return utils.LoadSettings().InstanceSort },
 		SetSort: func(mode string) {
 			if err := utils.UpdateSettings(func(s *utils.Settings) { s.InstanceSort = mode }); err != nil {
 				fmt.Printf("Warning: could not save the sort order: %v\n", err)
@@ -211,7 +213,7 @@ func instanceList() *gui.Instances {
 			n := utils.GetNote(name)
 			return n.Quick, n.Full
 		},
-		SaveNotes: utils.SetNote,
+		SaveNotes:        utils.SetNote,
 		Running:          func(name string) bool { return instanceRunning(launchable(name)) },
 		Delete:           deleteInstance,
 		Settings:         instanceSettings,

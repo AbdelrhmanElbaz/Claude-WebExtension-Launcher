@@ -36,7 +36,7 @@ type SetupButton struct {
 // SetupOption is one checkbox on the setup screen.
 type SetupOption struct {
 	Label   string
-	Checked bool // initial state
+	Checked bool   // initial state
 	Note    string // optional dim text under the checkbox
 	// Entry is an optional text field for a value that goes with the checkbox (e.g. a
 	// port). It's only editable, and only validated, while checked.
@@ -51,7 +51,7 @@ type SetupOption struct {
 type SetupEntry struct {
 	Value       string // initial text
 	Width       float32
-	Lines       int    // more than 0: multi-line, this many lines tall, full width
+	Lines       int // more than 0: multi-line, this many lines tall, full width
 	Placeholder string
 	// Validate returns why the text isn't acceptable, or "" if it is. It runs on the
 	// UI thread.

@@ -43,6 +43,9 @@ type Settings struct {
 	// HideRecent turns off the recent conversations button in the instance list (shown
 	// unless set).
 	HideRecent bool `json:"hideRecent,omitempty"`
+	// FontScales are font sizes in percent (100 is normal), by part: "global" (the whole
+	// launcher), "names", "usage", "chat", "opened" and "notes"; a missing key is 100.
+	FontScales map[string]int `json:"fontScales,omitempty"`
 	// InstanceSort is how the list is ordered: "" (as added), "opened", "name" or "usage".
 	InstanceSort string `json:"instanceSort,omitempty"`
 	// LastOpened is when each instance was last launched (Unix milliseconds), by the name

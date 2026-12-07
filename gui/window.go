@@ -18,6 +18,7 @@ import (
 
 const (
 	windowWidth  = 520
+	listMinWidth = 920 // the instance list needs room for its columns
 	windowHeight = 380
 	countdown    = 5 // seconds the window stays up after Claude is launched
 )
@@ -33,14 +34,12 @@ type window struct {
 	bg  sync.WaitGroup // background jobs Run waits for (see background)
 
 	// Instance list state (instances.go).
-	inst    *Instances
-	notes   map[string]*widget.Label // the current list's per-row notes, by instance name; UI thread only
-	details map[string]*widget.Label // the current list's usage/last opened lines; UI thread only
-	tick    sync.Once                // starts the details refresh once
-	lastAgo  map[string]*widget.Label // ...and how long ago it was
-	lastChat map[string]*widget.Label // the current list's "Last chat" lines; UI thread only
-	listContent   fyne.CanvasObject   // what showList put on screen, to tell if the list is still shown
-	recent        *Instance           // whose recent conversations are on screen, if any
+	inst          *Instances
+	notes         map[string]*widget.Label // the current list's per-row notes, by instance name; UI thread only
+	rows          map[string]*rowView      // the current list's rows' changing parts, by instance name; UI thread only
+	tick          sync.Once                // starts the details refresh once
+	listContent   fyne.CanvasObject        // what showList put on screen, to tell if the list is still shown
+	recent        *Instance                // whose recent conversations are on screen, if any
 	recentContent fyne.CanvasObject
 
 	mu        sync.Mutex        // guards note and launching, which background jobs change

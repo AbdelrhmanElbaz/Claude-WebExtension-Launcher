@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"image/color"
 	"sort"
 	"strings"
@@ -37,10 +38,16 @@ type Instances struct {
 	// at the bottom of the list). Its Apply runs on a background goroutine.
 	LauncherSettings func() *Setup
 
-	// Details returns the dim line under an instance's name (usage, last opened), or
-	// "". It's asked again every few seconds while the list is shown, and runs on the UI
-	// thread, so it should only read small files. Optional.
-	Details func(name string) string
+	// LastOpened returns the text of an instance's last opened column ("3 hours ago",
+	// "Open now"), or "" to leave it empty. It's asked again every few seconds while the
+	// list is shown, and runs on the UI thread, so it should only read small files.
+	LastOpened func(name string) string
+	// Usage returns an instance's usage for the bars and the free-usage badge (same
+	// rules as LastOpened). Optional.
+	Usage func(name string) UsageInfo
+	// FontScales returns the font sizes in percent by key (FontGlobal, FontNames...);
+	// a missing key is 100. Optional.
+	FontScales func() map[string]int
 	// Notes returns an instance's quick note (shown in the list) and its full note
 	// (Markdown); SaveNotes stores them. Without both there's no Notes button.
 	Notes     func(name string) (quick, full string)
@@ -140,10 +147,12 @@ const maxNameLength = 32
 
 // showList switches to the instance list. UI thread only.
 func (w *window) showList() {
+	w.applyFonts()
+	if sz := w.win.Canvas().Size(); sz.Width < listMinWidth {
+		w.win.Resize(fyne.NewSize(listMinWidth, fyne.Max(sz.Height, 560)))
+	}
 	w.notes = map[string]*widget.Label{}
-	w.details = map[string]*widget.Label{}
-	w.lastChat = map[string]*widget.Label{}
-	w.lastAgo = map[string]*widget.Label{}
+	w.rows = map[string]*rowView{}
 	w.recent = nil
 	w.startDetailsRefresh()
 	list := w.inst.List()
@@ -152,10 +161,13 @@ func (w *window) showList() {
 	if w.inst.Sort != nil {
 		mode = w.inst.Sort()
 	}
-	rows := container.NewVBox()
+	// One table for all rows, so each column is as wide as its widest cell.
+	table := container.New(&tableLayout{cols: colCount, flex: colChat})
 	ordered, _ := sortedRows(list, mode)
 	for i, inst := range ordered {
-		rows.Add(w.listRow(inst, shades[i]))
+		for _, o := range w.listRow(inst, shades[i]) {
+			table.Add(o)
+		}
 	}
 
 	// The order picker, top right of the heading.
@@ -182,7 +194,7 @@ func (w *window) showList() {
 	}
 	var refresh fyne.CanvasObject = layout.NewSpacer()
 	if w.inst.Refresh != nil {
-		refresh = widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() {
+		refresh = widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), func() {
 			w.reloadView() // what's on disk now: re-reads last opened and re-sorts
 			w.autoRefresh("", 0)
 		})
@@ -195,10 +207,11 @@ func (w *window) showList() {
 		top,
 		container.NewHBox(widget.NewButtonWithIcon("Add instance", theme.ContentAddIcon(), w.showAdd), layout.NewSpacer(), settings),
 		nil, nil,
-		container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, gutter), rows)),
+		container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, gutter), table)),
 	))
 	w.listContent = content
 	w.win.SetContent(content)
+	w.refreshRows()
 }
 
 // reloadView redraws the list, or the recent conversations, if that's what is on screen
@@ -246,85 +259,223 @@ func (w *window) lastChatParts(name string) (title, ago string) {
 	return chats[0].Title, chats[0].Ago
 }
 
-func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
+// The list's columns, left to right.
+const (
+	colName    = iota // name, with the usage bars under it
+	colChat           // the latest conversation (and the note), centered; takes the spare width
+	colOpened         // when the instance was last opened
+	colFree           // the free-usage badge
+	colButtons        // notes, recent, settings, delete and launch
+	colCount
+)
+
+// rowView is the parts of a row that change while the list is shown.
+type rowView struct {
+	title, chatAge, quick, status *widget.Label
+	opened                        *widget.Label
+	openedCell                    *fyne.Container
+	usageBox                      *fyne.Container
+	bar5, bar7                    *usageBar
+	pct5, pct7                    *widget.Label
+	freeCell                      *fyne.Container
+	dot                           *canvas.Circle
+	freeText, freeSub             *widget.Label
+}
+
+// partLabel is a label in one of the list's parts (its size follows that part's font
+// setting).
+func partLabel(size fyne.ThemeSizeName, low bool) *widget.Label {
+	l := widget.NewLabel("")
+	l.SizeName = size
+	if low {
+		l.Importance = widget.LowImportance
+	}
+	return l
+}
+
+// usageLine is "5h  [bar]  92%": the bar fills as the limit is used.
+func usageLine(tag string) (row fyne.CanvasObject, bar *usageBar, pct *widget.Label) {
+	t := partLabel(sizeRowUsage, true)
+	t.SetText(tag)
+	pct = partLabel(sizeRowUsage, false)
+	pct.Alignment = fyne.TextAlignTrailing
+	bar = newUsageBar()
+	// A fixed room for the number, so the bars of all rows end at the same place.
+	room := fyne.MeasureText("100%", theme.Size(sizeRowUsage), fyne.TextStyle{}).Width + 2*theme.InnerPadding()
+	right := container.NewStack(sizer(fyne.NewSize(room, 0)), pct)
+	return container.NewBorder(nil, nil, t, right, bar.obj), bar, pct
+}
+
+// slot returns b, or an invisible box of its size when there's no such button, so the
+// buttons of every row line up.
+func slot(b fyne.CanvasObject, size fyne.Size) fyne.CanvasObject {
+	if b == nil {
+		return sizer(size)
+	}
+	return b
+}
+
+func (w *window) listRow(inst Instance, shade color.NRGBA) []fyne.CanvasObject {
+	rv := &rowView{}
+	w.rows[inst.Name] = rv
+
+	// Column: name, with its usage bars under it.
 	name := widget.NewLabel(inst.Display)
 	name.TextStyle.Bold = true
+	name.SizeName = sizeRowName
+	var row5, row7 fyne.CanvasObject
+	row5, rv.bar5, rv.pct5 = usageLine("5h")
+	row7, rv.bar7, rv.pct7 = usageLine("7d")
+	rv.usageBox = container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), row5, row7)
+	nameCell := container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), name, rv.usageBox)
+
+	// Column: the latest conversation of the account (from the Usage Bridge), centered,
+	// right-to-left or left-to-right by its first letter; under it how long ago, the
+	// quick note and what the launcher is doing (Starting...).
+	rv.title = partLabel(sizeRowChat, false)
+	rv.title.Alignment = fyne.TextAlignCenter
+	rv.title.Truncation = fyne.TextTruncateEllipsis
+	rv.chatAge = partLabel(sizeRowChatAge, true)
+	rv.chatAge.Alignment = fyne.TextAlignCenter
+	rv.quick = partLabel(sizeRowNote, true)
+	rv.quick.Alignment = fyne.TextAlignCenter
+	rv.quick.TextStyle.Italic = true
+	rv.quick.Truncation = fyne.TextTruncateEllipsis
+	rv.status = partLabel(sizeRowNote, true)
+	rv.status.Alignment = fyne.TextAlignCenter
+	rv.status.Truncation = fyne.TextTruncateEllipsis
+	w.notes[inst.Name] = rv.status
 	w.mu.Lock()
-	note := widget.NewLabel(w.note[inst.Name])
+	rv.status.SetText(w.note[inst.Name])
 	w.mu.Unlock()
-	w.notes[inst.Name] = note
-	note.Importance = widget.LowImportance
-	note.Truncation = fyne.TextTruncateEllipsis
-	note.Hidden = note.Text == "" // so the name is centered next to the buttons
+	rv.status.Hidden = rv.status.Text == ""
+	chatCell := container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), rv.title, rv.chatAge, rv.quick, rv.status)
 
-	// Usage and last opened, refreshed while the list is shown.
-	details := widget.NewLabel("")
-	if w.inst.Details != nil {
-		details.SetText(w.inst.Details(inst.Name))
-	}
-	details.Importance = widget.LowImportance
-	details.Truncation = fyne.TextTruncateEllipsis
-	details.Hidden = details.Text == ""
-	w.details[inst.Name] = details
+	// Column: last opened.
+	caption := partLabel(sizeRowOpened, true)
+	caption.Alignment = fyne.TextAlignCenter
+	caption.SetText("Last opened")
+	rv.opened = partLabel(sizeRowOpened, false)
+	rv.opened.Alignment = fyne.TextAlignCenter
+	rv.openedCell = container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), caption, rv.opened)
 
-	// The latest conversation of the account (from the Usage Bridge): its title in the
-	// middle of the row and how long ago on its right. They're separate labels so a title
-	// in Arabic never swaps the places of the brackets or the age around it.
-	chatTitle, chatAgo := w.lastChatParts(inst.Name)
-	lastTitle := widget.NewLabel(chatTitle)
-	lastTitle.Truncation = fyne.TextTruncateEllipsis
-	lastAgo := widget.NewLabel(chatAgo)
-	lastAgo.Importance = widget.LowImportance
-	w.lastChat[inst.Name] = lastTitle
-	w.lastAgo[inst.Name] = lastAgo
-	lastTitle.Hidden, lastAgo.Hidden = chatTitle == "", chatTitle == ""
-	chat := container.NewBorder(nil, nil, nil, lastAgo, lastTitle)
+	// Column: the badge. Green: plenty left; yellow: close to the limit; red: used up.
+	rv.dot = canvas.NewCircle(levelGrey)
+	dotBox := container.NewStack(sizer(fyne.NewSize(14, 14)), rv.dot)
+	rv.freeText = partLabel(sizeRowUsage, false)
+	rv.freeText.TextStyle.Bold = true
+	rv.freeSub = partLabel(sizeRowUsage, true)
+	rv.freeSub.Alignment = fyne.TextAlignCenter
+	rv.freeCell = container.NewCenter(container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()),
+		container.NewHBox(container.NewCenter(dotBox), rv.freeText), rv.freeSub))
 
-	// The quick note, on one line.
-	quickNote := widget.NewLabel("")
-	if w.inst.Notes != nil {
-		quick, _ := w.inst.Notes(inst.Name)
-		quickNote.SetText(strings.Join(strings.Fields(quick), " "))
-	}
-	quickNote.TextStyle.Italic = true
-	quickNote.Importance = widget.LowImportance
-	quickNote.Truncation = fyne.TextTruncateEllipsis
-	quickNote.Hidden = quickNote.Text == ""
-
-	// Launch is always last, so it lines up on the right whatever else a row has.
-	buttons := container.NewHBox()
-	if w.inst.Notes != nil && w.inst.SaveNotes != nil {
-		b := widget.NewButtonWithIcon("", theme.DocumentIcon(), func() { w.showNotes(inst) })
+	// Column: the buttons, icons only. A missing one leaves its place empty. Launch is
+	// always last, so it lines up on the right whatever else a row has.
+	iconSize := widget.NewButtonWithIcon("", theme.DocumentIcon(), nil).MinSize()
+	icon := func(res fyne.Resource, onClick func()) fyne.CanvasObject {
+		b := widget.NewButtonWithIcon("", res, onClick)
 		b.Importance = widget.LowImportance
-		buttons.Add(b)
+		return b
+	}
+	var notesBtn, recentBtn, settingsBtn, deleteBtn fyne.CanvasObject
+	if w.inst.Notes != nil && w.inst.SaveNotes != nil {
+		notesBtn = icon(theme.DocumentIcon(), func() { w.showNotes(inst) })
 	}
 	if w.inst.Recent != nil {
 		if _, enabled := w.inst.Recent(inst.Name); enabled {
-			b := widget.NewButtonWithIcon("", theme.HistoryIcon(), func() { w.showRecent(inst); w.autoRefresh(inst.Name, 0) })
-			b.Importance = widget.LowImportance
-			buttons.Add(b)
+			recentBtn = icon(theme.HistoryIcon(), func() { w.showRecent(inst); w.autoRefresh(inst.Name, 0) })
 		}
 	}
 	if w.inst.Settings != nil && w.inst.Settings(inst.Name) != nil {
-		b := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() { w.showSettings(inst) })
-		b.Importance = widget.LowImportance
-		buttons.Add(b)
+		settingsBtn = icon(theme.SettingsIcon(), func() { w.showSettings(inst) })
 	}
+	// The main instance is the default one (the official install's folder and
+	// sessions), so it has no delete button; its place is kept.
 	if inst.Deletable {
-		b := widget.NewButtonWithIcon("", theme.NewErrorThemedResource(theme.DeleteIcon()), func() { w.showDelete(inst) })
-		b.Importance = widget.LowImportance
-		buttons.Add(b)
+		deleteBtn = icon(theme.NewErrorThemedResource(theme.DeleteIcon()), func() { w.showDelete(inst) })
 	}
-	buttons.Add(primaryButton("Launch", theme.MediaPlayIcon(), func() { w.launch(inst.Name) }))
+	launch := primaryButton("", theme.MediaPlayIcon(), func() { w.launch(inst.Name) })
+	buttons := container.NewHBox(slot(notesBtn, iconSize), slot(recentBtn, iconSize), slot(settingsBtn, iconSize), slot(deleteBtn, iconSize), launch)
 
-	// Labels pad their text, which on top of the box's gap would space the name and its
-	// note far apart: overlap that padding instead.
-	label := container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), name, details, quickNote, note)
-	row := container.NewBorder(nil, nil, container.NewVBox(layout.NewSpacer(), label, layout.NewSpacer()), container.NewCenter(buttons), container.NewVBox(layout.NewSpacer(), chat, layout.NewSpacer()))
 	// Each row on its own shade of dark (see rowShades).
 	bg := canvas.NewRectangle(shade)
 	bg.CornerRadius = 8
-	return container.NewStack(bg, container.NewPadded(row))
+
+	w.fillRow(inst.Name)
+	cells := make([]fyne.CanvasObject, colCount+1)
+	cells[0] = bg
+	cells[1+colName], cells[1+colChat], cells[1+colOpened], cells[1+colFree], cells[1+colButtons] =
+		nameCell, chatCell, rv.openedCell, rv.freeCell, buttons
+	return cells
+}
+
+// fillRow sets a row's changing parts from the launcher's current data. UI thread only.
+func (w *window) fillRow(name string) {
+	rv := w.rows[name]
+	if rv == nil {
+		return
+	}
+	show := func(l *widget.Label) {
+		if l.Text == "" {
+			l.Hide()
+		} else {
+			l.Show()
+		}
+	}
+
+	title, ago := w.lastChatParts(name)
+	rv.title.SetText(dirText(title))
+	rv.chatAge.SetText(ago)
+	show(rv.title)
+	show(rv.chatAge)
+
+	quick := ""
+	if w.inst.Notes != nil {
+		q, _ := w.inst.Notes(name)
+		quick = strings.Join(strings.Fields(q), " ")
+	}
+	rv.quick.SetText(dirText(quick))
+	show(rv.quick)
+
+	opened := ""
+	if w.inst.LastOpened != nil {
+		opened = w.inst.LastOpened(name)
+	}
+	rv.opened.SetText(opened)
+	if opened == "" {
+		rv.openedCell.Hide()
+	} else {
+		rv.openedCell.Show()
+	}
+
+	u := UsageInfo{Hidden: true}
+	if w.inst.Usage != nil {
+		u = w.inst.Usage(name)
+	}
+	if u.Hidden {
+		rv.usageBox.Hide()
+		rv.freeCell.Hide()
+		return
+	}
+	rv.usageBox.Show()
+	rv.freeCell.Show()
+	set := func(bar *usageBar, pct *widget.Label, used float64) {
+		bar.set(used, levelColor(used))
+		if used < 0 {
+			pct.SetText("–")
+		} else {
+			pct.SetText(fmt.Sprintf("%.0f%%", used))
+		}
+	}
+	set(rv.bar5, rv.pct5, u.FiveHour)
+	set(rv.bar7, rv.pct7, u.Weekly)
+
+	level, text, sub := freeBadge(u, time.Now())
+	rv.dot.FillColor = level
+	rv.dot.Refresh()
+	rv.freeText.SetText(text)
+	rv.freeSub.SetText(sub)
+	show(rv.freeSub)
 }
 
 // showRecent switches to inst's latest conversations (from the Usage Bridge). UI thread
@@ -337,7 +488,7 @@ func (w *window) showRecent(inst Instance) {
 		list.Add(dim("Nothing read from this account yet. Launch it once and give it a minute."))
 	}
 	for _, c := range chats {
-		title := widget.NewLabel(c.Title)
+		title := widget.NewLabel(dirText(c.Title))
 		title.Truncation = fyne.TextTruncateEllipsis
 		ago := widget.NewLabel(c.Ago)
 		ago.Importance = widget.LowImportance
@@ -510,59 +661,44 @@ func (w *window) showLauncherSettings() {
 	setup := w.inst.LauncherSettings()
 	w.win.SetContent(w.buildSetup(setup, "Save", func(checked []bool, values []string) {
 		w.showList()
-		w.background(func() { setup.Apply(checked, values) })
+		w.background(func() {
+			setup.Apply(checked, values)
+			w.runOnUI(w.showList) // the saved settings (font sizes, what to show) take effect
+		})
 	}, w.showList))
 }
 
-// startDetailsRefresh keeps the rows' usage and last opened lines current while the list
-// is shown (usage changes as Claude runs). Started once; it ends with the window.
+// startDetailsRefresh keeps the rows current while the list is shown: every 30 seconds
+// it rereads what's on disk, and every minute it also asks the open instances to read
+// their usage and conversations again (otherwise a chat started in an open Claude
+// wouldn't show until Refresh). Started once; it ends with the window.
 func (w *window) startDetailsRefresh() {
-	if w.inst.Details == nil {
-		return
-	}
 	w.tick.Do(func() {
 		go func() {
 			t := time.NewTicker(30 * time.Second)
 			defer t.Stop()
+			n := 0
 			for {
 				select {
 				case <-w.s.closed:
 					return
 				case <-t.C:
-					w.runOnUI(w.refreshDetails)
+					n++
+					if n%2 == 0 && w.inst.Refresh != nil {
+						w.inst.Refresh("") // open instances only; answers within seconds
+						time.Sleep(4 * time.Second)
+					}
+					w.runOnUI(w.refreshRows)
 				}
 			}
 		}()
 	})
 }
 
-// refreshDetails rereads every row's details. UI thread only.
-func (w *window) refreshDetails() {
-	for name, l := range w.lastChat {
-		title, ago := w.lastChatParts(name)
-		l.SetText(title)
-		if a := w.lastAgo[name]; a != nil {
-			a.SetText(ago)
-			if title == "" {
-				a.Hide()
-			} else {
-				a.Show()
-			}
-		}
-		if title == "" {
-			l.Hide()
-		} else {
-			l.Show()
-		}
-	}
-	for name, l := range w.details {
-		text := w.inst.Details(name)
-		l.SetText(text)
-		if text == "" {
-			l.Hide()
-		} else {
-			l.Show()
-		}
+// refreshRows rereads every row's data. UI thread only.
+func (w *window) refreshRows() {
+	for name := range w.rows {
+		w.fillRow(name)
 	}
 }
 

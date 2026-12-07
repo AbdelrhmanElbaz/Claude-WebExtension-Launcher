@@ -49,6 +49,19 @@ func (t launcherTheme) Color(name fyne.ThemeColorName, _ fyne.ThemeVariant) colo
 	return t.Theme.Color(name, theme.VariantDark)
 }
 
+// Size scales the text sizes by the font settings (see fonts.go); other sizes are the
+// default theme's.
+func (t launcherTheme) Size(name fyne.ThemeSizeName) float32 {
+	if key, base, ok := partSize(name); ok {
+		return t.Theme.Size(base) * fontScale(FontGlobal) * fontScale(key)
+	}
+	switch name {
+	case theme.SizeNameText, theme.SizeNameCaptionText, theme.SizeNameSubHeadingText, theme.SizeNameHeadingText:
+		return t.Theme.Size(name) * fontScale(FontGlobal)
+	}
+	return t.Theme.Size(name)
+}
+
 // overrideTheme changes a few of launcherTheme's colors, for part of the window.
 type overrideTheme struct {
 	launcherTheme

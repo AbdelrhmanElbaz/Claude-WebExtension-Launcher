@@ -14,12 +14,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // Version is the current version of the application
-const Version = "4.6.1"
+const Version = "4.6.2"
 
 // The main instance is the one used when --instance is not given. Only it shares
 // Cowork/Code sessions with the official install; other instances stay isolated (see
@@ -593,6 +594,29 @@ func launcherSettings(title string, subtitle []string) *gui.Setup {
 	showUsage := add("Show usage (5h / weekly) in the instance list", !settings.HideUsage)
 	showLastOpened := add("Show when each instance was last opened", !settings.HideLastOpened)
 	showRecent := add("Show each account's last 5 conversations (button in the instance list)", !settings.HideRecent)
+	// Font sizes (percent): unchecked is the normal size.
+	type fontOpt struct{ key, label, note string }
+	fontOpts := []fontOpt{
+		{gui.FontGlobal, "Font size of the whole launcher (%)", "The parts below are on top of this."},
+		{gui.FontNames, "Instance names (%)", ""},
+		{gui.FontUsage, "Usage bars and free-usage badge (%)", ""},
+		{gui.FontChat, "Last conversation (%)", ""},
+		{gui.FontOpened, "Last opened (%)", ""},
+		{gui.FontNotes, "Notes and status messages (%)", ""},
+	}
+	fontIdx := make([]int, len(fontOpts))
+	for i, f := range fontOpts {
+		percent := settings.FontScales[f.key]
+		value := percent
+		if value == 0 {
+			value = 100
+		}
+		options = append(options, gui.SetupOption{
+			Label: f.label, Checked: percent != 0, Note: f.note,
+			Entry: &gui.SetupEntry{Value: strconv.Itoa(value), Width: 70, Validate: fontPercentProblem},
+		})
+		fontIdx[i] = len(options) - 1
+	}
 	// Without the list, the main instance's launch options (which the list has in its
 	// own settings) are here. Not on the first run, which is kept to the basics.
 	var launch *launchOptions
@@ -604,8 +628,8 @@ func launcherSettings(title string, subtitle []string) *gui.Setup {
 		extra = append(extra, gui.SetupButton{Label: "Uninstall…", OnClick: startUninstall, CloseWindow: true})
 	}
 	return &gui.Setup{
-		Title:    title,
-		Subtitle: subtitle,
+		Title:           title,
+		Subtitle:        subtitle,
 		Options:         options,
 		Validate:        launch.validate, // nil-safe: no launch options here then
 		AdvancedWarning: launchOptionsWarning,
@@ -624,6 +648,15 @@ func launcherSettings(title string, subtitle []string) *gui.Setup {
 				s.HideUsage = !checked[showUsage]
 				s.HideLastOpened = !checked[showLastOpened]
 				s.HideRecent = !checked[showRecent]
+				s.FontScales = nil
+				for i, f := range fontOpts {
+					if n, err := strconv.Atoi(strings.TrimSpace(values[fontIdx[i]])); err == nil && checked[fontIdx[i]] && n != 100 {
+						if s.FontScales == nil {
+							s.FontScales = map[string]int{}
+						}
+						s.FontScales[f.key] = n
+					}
+				}
 			})
 			if err != nil {
 				fmt.Printf("Warning: could not save settings: %v\n", err)
@@ -655,4 +688,13 @@ func applyShortcuts(entry string, menu, startup bool) {
 	apply("startup entry", startup, hasStartup(entry),
 		func() error { return setStartup(entry, true) },
 		func() error { return setStartup(entry, false) })
+}
+
+// fontPercentProblem says why text isn't a usable font size in percent, or "".
+func fontPercentProblem(text string) string {
+	n, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil || n < 50 || n > 300 {
+		return "Enter a font size between 50 and 300 (percent)."
+	}
+	return ""
 }

@@ -86,22 +86,53 @@ func lastOpenedText(ms int64) string {
 	return "Last opened: " + agoText(time.Since(time.UnixMilli(ms)))
 }
 
-// instanceDetails is the dim line under an instance's name in the list.
-func instanceDetails(name string) string {
+// instanceLastOpened is the text of an instance's "last opened" column in the list, or
+// "" when that's turned off.
+func instanceLastOpened(name string) string {
 	s := utils.LoadSettings()
-	var parts []string
-	if !s.HideUsage {
-		parts = append(parts, usageText(name))
+	if s.HideLastOpened {
+		return ""
 	}
-	if !s.HideLastOpened {
-		if instanceRunning(launchable(name)) {
-			// Opened some time ago but still open: "7 hours ago" would read as closed.
-			parts = append(parts, "Open now")
-		} else {
-			parts = append(parts, lastOpenedText(s.LastOpened[name]))
+	if instanceRunning(launchable(name)) {
+		// Opened some time ago but still open: "7 hours ago" would read as closed.
+		return "Open now"
+	}
+	ms := s.LastOpened[name]
+	if ms == 0 {
+		return "never"
+	}
+	return agoText(time.Since(time.UnixMilli(ms)))
+}
+
+// instanceUsage is an instance's usage for the list's bars and free-usage badge.
+func instanceUsage(name string) gui.UsageInfo {
+	if utils.LoadSettings().HideUsage {
+		return gui.UsageInfo{Hidden: true}
+	}
+	info := gui.UsageInfo{FiveHour: -1, Weekly: -1}
+	u, ok := utils.ReadUsage(name)
+	if !ok {
+		return info
+	}
+	now := time.Now()
+	five, week, reset := u.Current(now)
+	if five != nil {
+		info.FiveHour = *five
+	}
+	if week != nil {
+		info.Weekly = *week
+	}
+	future := func(ms *int64) int64 {
+		if ms != nil && *ms > now.UnixMilli() {
+			return *ms
 		}
+		return 0
 	}
-	return strings.Join(parts, "  •  ")
+	info.FiveResetsAt, info.WeekResetsAt = future(u.FiveHourResetsAt), future(u.WeeklyResetsAt)
+	if !reset && u.Age() > usageStaleAfter {
+		info.Stale = "read " + agoText(u.Age())
+	}
+	return info
 }
 
 // sortUsage is what the "usage" sort orders by: the 5-hour percentage as it stands now,
