@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Launcher Usage Bridge",
+  "version": "1.0",
+  "description": "Exports usage data (and future: recent conversations/projects) to the launcher. Fully independent of the Usage Tracker extension.",
+  "content_scripts": [
+    {
+      "matches": ["https://claude.ai/*", "https://*.claude.ai/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

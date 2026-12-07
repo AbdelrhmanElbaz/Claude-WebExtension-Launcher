@@ -86,6 +86,11 @@ func fetchLatestRelease(ext Extension) (*extensionRelease, error) {
 // worker. err is set when some lookup failed (e.g. GitHub unreachable or rate
 // limited), so "no update found" can be told apart from "couldn't check".
 func NeedsUpdate() (bool, error) {
+	// The bundled extensions need no network: just check they're deployed and current.
+	if bundledNeedsDeploy() {
+		return true, nil
+	}
+
 	var failed []string
 	for _, ext := range extensions {
 		if isLinked(ext) {
@@ -160,6 +165,11 @@ func UpdateAll() error {
 			fmt.Printf("  %s: error updating: %v\n", ext.Folder, err)
 			failed = append(failed, ext.Folder)
 		}
+	}
+
+	// The extensions that ship inside the launcher.
+	if err := DeployBundled(); err != nil {
+		failed = append(failed, "bundled extensions")
 	}
 
 	if len(failed) > 0 {

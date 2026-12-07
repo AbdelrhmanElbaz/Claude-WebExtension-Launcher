@@ -1,0 +1,160 @@
+// Launcher Usage Bridge — content.js
+//
+// Fully independent of the Usage Tracker extension: fetches usage data
+// directly from claude.ai's own API (same-origin, cookies attached
+// automatically by the browser — no cookie reading/decryption involved)
+// and hands it to the launcher via the same CUT_USAGE console-bridge
+// wrapper.js already listens for.
+//
+// Runs as a content script, NOT a background service worker — so it is
+// NOT subject to MV3's ~30s service-worker idle termination. A plain
+// setInterval here keeps working for as long as the tab stays open.
+//
+// Extensibility: add more exported fields here later (recent
+// conversations, recent projects, etc.) without touching usage-tracker
+// at all — this extension owns its own small, stable contract with the
+// launcher.
+
+const POLL_INTERVAL_MS = 60 * 1000; // 1 minute
+
+// Diagnostics: the launcher's wrapper.js prints only console messages that start
+// with EXT_LOG:, so everything we want to see in the --debug terminal goes through here.
+const dbg = (...a) => console.log('EXT_LOG:[UsageBridge] ' + a.join(' '));
+dbg('content script loaded on', location.href);
+
+// Reads the ACTIVE org directly from the lastActiveOrg cookie, same as
+// usage-tracker itself does — an account can belong to multiple orgs
+// (personal + team), so /api/organizations[0] is not reliably the right
+// one. lastActiveOrg is not HttpOnly, so document.cookie can read it.
+function getOrgId() {
+	const match = document.cookie
+		.split('; ')
+		.find((row) => row.startsWith('lastActiveOrg='));
+	if (!match) throw new Error('lastActiveOrg cookie not found (not logged in yet?)');
+	return decodeURIComponent(match.split('=')[1]);
+}
+
+// Mirrors usage-tracker's UsageData.fromAPIResponse exactly (shared/dataclasses.js):
+// - New format: apiResponse.limits is a non-empty array of
+//   { kind: 'session'|'weekly_all'|..., percent, resets_at (ISO string) }
+// - Old format (used when limits[] is empty/absent): apiResponse.five_hour /
+//   .seven_day = { utilization, resets_at (ISO string) } | null
+function normalize(raw, orgId) {
+	const toResetsAt = (iso) => (iso ? new Date(iso).getTime() : null);
+
+	let session = null;
+	let weekly = null;
+
+	if (Array.isArray(raw.limits) && raw.limits.length > 0) {
+		for (const entry of raw.limits) {
+			const value = { percentage: entry.percent, resetsAt: toResetsAt(entry.resets_at) };
+			if (entry.kind === 'session') session = value;
+			else if (entry.kind === 'weekly_all') weekly = value;
+		}
+	} else {
+		const parseLimit = (obj) => (obj ? { percentage: obj.utilization, resetsAt: toResetsAt(obj.resets_at) } : null);
+		session = parseLimit(raw.five_hour);
+		weekly = parseLimit(raw.seven_day);
+	}
+
+	return { limits: { session, weekly }, orgId };
+}
+
+// Optional fast-path: if usage-tracker is also installed, its sidebar
+// already shows a fresher number (updated ~instantly from the SSE stream,
+// vs. our own /usage fetch which lags the real server by a few minutes —
+// see the "Session usage read straight off the completion stream" comment
+// in its own usage_ui.js). We read that ALREADY-RENDERED text — no
+// modification to usage-tracker, no shared storage, no messaging. If it
+// isn't installed or its DOM shape ever changes, this silently returns
+// nothing and we fall back to the plain API values below. Row order
+// (session bar first, then weekly) mirrors UsageData.getActiveLimits(),
+// which lists session before weekly.
+function readDomPercentages() {
+	const rows = document.querySelectorAll('.ut-bars-container .ut-limit-row');
+	if (rows.length === 0) return null;
+
+	const parsePct = (row) => {
+		const spans = row.querySelectorAll('.text-xs');
+		const pctSpan = spans[1]; // [0] = label, [1] = percentage — fixed append order in usage-tracker's own code
+		if (!pctSpan) return null;
+		const match = pctSpan.textContent.match(/(\d+)%/);
+		return match ? Number(match[1]) : null;
+	};
+
+	return {
+		session: rows[0] ? parsePct(rows[0]) : null,
+		weekly: rows[1] ? parsePct(rows[1]) : null,
+	};
+}
+
+function applyDomOverride(normalized) {
+	const dom = readDomPercentages();
+	if (!dom) return normalized;
+
+	if (dom.session !== null) {
+		normalized.limits.session = normalized.limits.session || { percentage: null, resetsAt: null };
+		normalized.limits.session.percentage = dom.session;
+	}
+	if (dom.weekly !== null) {
+		normalized.limits.weekly = normalized.limits.weekly || { percentage: null, resetsAt: null };
+		normalized.limits.weekly.percentage = dom.weekly;
+	}
+	return normalized;
+}
+
+async function exportUsageOnce() {
+	try {
+		const orgId = await getOrgId();
+		const res = await fetch(`/api/organizations/${orgId}/usage`, { credentials: 'include' });
+		if (!res.ok) {
+			dbg('usage fetch FAILED, HTTP status', res.status);
+			return;
+		}
+		const raw = await res.json();
+		const normalized = applyDomOverride(normalize(raw, orgId));
+		dbg('org', orgId, '| session', JSON.stringify(normalized.limits.session), '| weekly', JSON.stringify(normalized.limits.weekly));
+		console.log('CUT_USAGE:' + JSON.stringify(normalized));
+		dbg('CUT_USAGE sent');
+	} catch (err) {
+		dbg('export FAILED:', err && err.message ? err.message : err);
+	}
+}
+
+// Export once shortly after the page settles, then keep polling as a
+// baseline (covers accounts without usage-tracker installed, and the
+// resetsAt/orgId fields that only come from the real API).
+setTimeout(exportUsageOnce, 3000);
+setInterval(exportUsageOnce, POLL_INTERVAL_MS);
+
+// Fast path: fire an export the instant usage-tracker's sidebar text
+// actually changes, instead of waiting up to a minute for the next poll.
+// Debounced because a single usage update can touch several DOM nodes
+// (percentage text, progress bar width, color) in the same tick.
+(function watchUsageBarForChanges() {
+	let debounceTimer = null;
+	const scheduleExport = () => {
+		clearTimeout(debounceTimer);
+		debounceTimer = setTimeout(exportUsageOnce, 500);
+	};
+
+	const observer = new MutationObserver(scheduleExport);
+
+	const attachWhenReady = () => {
+		const container = document.querySelector('.ut-bars-container');
+		if (container) {
+			observer.observe(container, { childList: true, subtree: true, characterData: true });
+			return true;
+		}
+		return false;
+	};
+
+	// usage-tracker's sidebar may not exist yet on first paint — retry
+	// attaching every few seconds until it does. Harmless no-op forever
+	// if usage-tracker isn't installed at all.
+	if (!attachWhenReady()) {
+		const retry = setInterval(() => {
+			if (attachWhenReady()) clearInterval(retry);
+		}, 3000);
+	}
+})();
