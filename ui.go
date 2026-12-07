@@ -51,6 +51,10 @@ type userInterface interface {
 	DownloadProgress(done, total int64)
 	// Ask poses a multiple-choice question and returns the chosen index, or -1.
 	Ask(question, detail string, options []string) int
+	// ShowAction puts a button under the checklist that runs onClick when clicked (the
+	// "Skip update" button while Claude downloads); HideAction takes it away.
+	ShowAction(label string, onClick func())
+	HideAction()
 }
 
 var ui userInterface = terminalUI{}
@@ -69,6 +73,9 @@ func (terminalUI) SetRow(id, state, label, note string) {
 }
 
 func (terminalUI) DownloadProgress(done, total int64) {}
+
+func (terminalUI) ShowAction(label string, onClick func()) {}
+func (terminalUI) HideAction()                             {}
 
 func (terminalUI) Ask(question, detail string, options []string) int {
 	fmt.Println()

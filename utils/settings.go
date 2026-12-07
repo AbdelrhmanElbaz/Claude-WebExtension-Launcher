@@ -32,6 +32,10 @@ type Settings struct {
 	// download, no patching, no extension updates (so no UAC prompt either). Ignored
 	// while Claude isn't installed yet.
 	SkipClaudeUpdateCheck bool `json:"skipClaudeUpdateCheck,omitempty"`
+	// RepatchOnce makes the next launch patch the installed Claude again (with the
+	// launcher's current patches) without updating it or downloading anything. It's
+	// cleared once that launch has tried.
+	RepatchOnce bool `json:"repatchOnce,omitempty"`
 	// HideUsage and HideLastOpened turn off those lines in the instance list (both are
 	// shown unless set).
 	HideUsage      bool `json:"hideUsage,omitempty"`

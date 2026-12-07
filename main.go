@@ -7,6 +7,7 @@ import (
 	"claude-webext-patcher/selfupdate"
 	"claude-webext-patcher/status"
 	"claude-webext-patcher/utils"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,7 +19,7 @@ import (
 )
 
 // Version is the current version of the application
-const Version = "4.3.2"
+const Version = "4.4.0"
 
 // The main instance is the one used when --instance is not given. Only it shares
 // Cowork/Code sessions with the official install; other instances stay isolated (see
@@ -36,6 +37,7 @@ var mainInstance = mainInstanceName
 
 type launcherOptions struct {
 	forceUpdate   bool
+	repatch       bool // patch the installed Claude again, without updating it
 	instance      string
 	instanceGiven bool // --instance was passed (so no instance list)
 	debug         bool // no window: everything in the terminal, Claude attached to it
@@ -47,6 +49,7 @@ type launcherOptions struct {
 func main() {
 	gui.Icon, _ = EmbeddedFS.ReadFile("resources/icons/app.png")
 	forceUpdate := flag.Bool("force-update", false, "Re-download and re-patch Claude even if already up to date")
+	repatch := flag.Bool("repatch", false, "Patch the installed Claude again with the launcher's current patches, without updating it or downloading anything")
 	instanceName := flag.String("instance", "", "Instance to launch, each with its own data (default: "+mainInstanceName+")")
 	debug := flag.Bool("debug", false, "No window: show all output in the terminal and run Claude attached to it")
 
@@ -72,6 +75,7 @@ func main() {
 
 	if *worker {
 		os.Exit(runWorker(workerOptions{
+			repatch:        *repatch,
 			statusFile:     *statusFile,
 			logFile:        *logFile,
 			installVersion: *installVersion,
@@ -98,6 +102,7 @@ func main() {
 	}
 	opts := launcherOptions{
 		forceUpdate:   *forceUpdate,
+		repatch:       *repatch,
 		instance:      *instanceName,
 		instanceGiven: instanceGiven,
 		debug:         *debug,
@@ -200,13 +205,40 @@ func runLauncher(o launcherOptions) error {
 		}
 	}
 
-	// With the update check turned off, the installed Claude is launched as it is: no
-	// check, download, patching, extension updates or UAC prompt. Only possible once
-	// Claude is installed (and not with --force-update, which asks for the opposite).
-	if settings.SkipClaudeUpdateCheck && claudeInstalled() && !o.forceUpdate {
-		fmt.Println("Skipping the Claude update and patch check (turned off in the launcher settings)")
+	// Three ways through the Claude part:
+	//  - re-patch: the installed Claude is patched again from the original app.asar kept in
+	//    its folder (--repatch, the setting, or a changed patch while updates are skipped).
+	//    Nothing is checked or downloaded, so Claude's version stays the same;
+	//  - as is: with the update check skipped (or a re-patch asked for that can't be done)
+	//    the installed Claude is launched without any check, download, patching,
+	//    extension update or UAC prompt;
+	//  - otherwise: check, download and patch if an update is needed.
+	// Never with --force-update, which asks for the opposite, or before Claude is installed.
+	installed := claudeInstalled() && !o.forceUpdate
+	repatchAsked := installed && (o.repatch || settings.RepatchOnce)
+	skipUpdates := installed && settings.SkipClaudeUpdateCheck
+	repatch := repatchAsked || (skipUpdates && patcher.PatchOutdated())
+	repatchNote := ""
+	if repatch && !patcher.RepatchAvailable() {
+		repatch = false
+		repatchNote = "can't patch again: the original app.asar wasn't kept (--force-update rebuilds it)"
+		fmt.Printf("Warning: %s\n", repatchNote)
+	}
+	if repatch {
+		version := patcher.InstalledVersion()
+		fmt.Printf("Patching the installed Claude %s again, without updating it\n", version)
+		ui.SetRow(rowClaude, status.Skipped, "Claude "+version, "not updating")
+		if err := runWorkerIfNeeded(o, patcher.ClaudeUpdate{Installed: version, Repatch: true}, ""); err != nil {
+			return err
+		}
+	} else if skipUpdates || repatchAsked {
+		fmt.Println("Skipping the Claude update and patch check")
 		ui.SetRow(rowClaude, status.Skipped, "Claude update check skipped", "")
-		ui.SetRow(rowPatch, status.Skipped, "Patching", "skipped")
+		if repatchNote != "" {
+			ui.SetRow(rowPatch, status.Warning, "Patching", repatchNote)
+		} else {
+			ui.SetRow(rowPatch, status.Skipped, "Patching", "skipped")
+		}
 		ui.SetRow(rowExtensions, status.Skipped, "Extensions", "skipped")
 		ui.SetRow(rowCowork, status.Skipped, "Cowork service", "skipped") // no-op if the row isn't shown
 	} else {
@@ -227,8 +259,17 @@ func runLauncher(o launcherOptions) error {
 		default:
 			fmt.Printf("Claude %s needs installing (%s)\n", update.Latest, update.Reason)
 			ui.SetRow(rowClaude, status.Running, "Downloading Claude "+update.Latest, "")
+			// With a working install to fall back on, the download can be skipped.
+			if claudeInstalled() {
+				ui.ShowAction("Skip update", patcher.CancelDownload)
+			}
 			pkg, err = patcher.Prefetch(update.Latest, update.URL)
+			ui.HideAction()
 			switch {
+			case errors.Is(err, patcher.ErrDownloadCancelled) && claudeInstalled():
+				fmt.Println("Update skipped: the download was cancelled")
+				ui.SetRow(rowClaude, status.Skipped, "Claude "+update.Installed, "update skipped")
+				update.Needed = false
 			case err != nil && claudeInstalled():
 				fmt.Printf("Download failed: %v\n", err)
 				ui.SetRow(rowClaude, status.Warning, "Couldn't download Claude "+update.Latest, "using "+update.Installed)
@@ -310,7 +351,7 @@ func runWorkerIfNeeded(o launcherOptions, update patcher.ClaudeUpdate, pkg strin
 
 	needCowork := coworkNeeded()
 	needExtensions, extErr := extensions.NeedsUpdate()
-	if !update.Needed && !needExtensions && !needCowork {
+	if !update.Needed && !update.Repatch && !needExtensions && !needCowork {
 		return nothingToDo(extErr)
 	}
 
@@ -340,7 +381,7 @@ func runWorkerIfNeeded(o launcherOptions, update patcher.ClaudeUpdate, pkg strin
 	}
 	needCowork = coworkNeeded()
 	needExtensions, extErr = extensions.NeedsUpdate()
-	if !update.Needed && !needExtensions && !needCowork {
+	if !update.Needed && !update.Repatch && !needExtensions && !needCowork {
 		return nothingToDo(extErr)
 	}
 	if !needCowork {
@@ -350,6 +391,8 @@ func runWorkerIfNeeded(o launcherOptions, update patcher.ClaudeUpdate, pkg strin
 	args := []string{"--log-file=" + o.logPath}
 	if update.Needed {
 		args = append(args, "--install-version="+update.Latest, "--install-url="+update.URL, "--package="+pkg)
+	} else if update.Repatch {
+		args = append(args, "--repatch")
 	}
 	if needCowork {
 		args = append(args, "--cowork")
@@ -359,12 +402,18 @@ func runWorkerIfNeeded(o launcherOptions, update patcher.ClaudeUpdate, pkg strin
 	}
 	// What the worker was asked to do has started from here on, though it only reports
 	// once it's running.
-	for row, asked := range map[string]bool{rowPatch: update.Needed, rowExtensions: needExtensions, rowCowork: needCowork} {
+	for row, asked := range map[string]bool{rowPatch: update.Needed || update.Repatch, rowExtensions: needExtensions, rowCowork: needCowork} {
 		if asked {
 			ui.SetRow(row, status.Running, "", workerStartingNote)
 		}
 	}
 	res := followWorker(args)
+	if update.Repatch {
+		// One try per request: it mustn't repeat on every launch if it keeps failing.
+		if err := utils.UpdateSettings(func(s *utils.Settings) { s.RepatchOnce = false }); err != nil {
+			fmt.Printf("Warning: could not clear the re-patch request: %v\n", err)
+		}
+	}
 
 	switch {
 	case res.err != nil: // e.g. UAC declined
@@ -538,7 +587,8 @@ func launcherSettings(title string, subtitle []string) *gui.Setup {
 	startup := add("Start when I log in", hasStartup(launcherEntry))
 	manage := add("Manage multiple instances (separate logins and data)", settings.ManageInstances)
 	skipLauncher := add("Skip the launcher update check", settings.SkipLauncherUpdateCheck)
-	skipClaude := add("Skip the Claude update check (no patching, no admin prompt)", settings.SkipClaudeUpdateCheck)
+	skipClaude := add("Skip the Claude update check (never downloads; patches again only if the patch changed)", settings.SkipClaudeUpdateCheck)
+	repatchOnce := add("Patch Claude again on the next launch (no update, no download)", settings.RepatchOnce)
 	showUsage := add("Show usage (5h / weekly) in the instance list", !settings.HideUsage)
 	showLastOpened := add("Show when each instance was last opened", !settings.HideLastOpened)
 	// Without the list, the main instance's launch options (which the list has in its
@@ -568,6 +618,7 @@ func launcherSettings(title string, subtitle []string) *gui.Setup {
 				s.ManageInstances = checked[manage]
 				s.SkipLauncherUpdateCheck = checked[skipLauncher]
 				s.SkipClaudeUpdateCheck = checked[skipClaude]
+				s.RepatchOnce = checked[repatchOnce]
 				s.HideUsage = !checked[showUsage]
 				s.HideLastOpened = !checked[showLastOpened]
 			})

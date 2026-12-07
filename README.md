@@ -24,6 +24,17 @@ The instance you've been using all along is **Main**. Its data folder was called
 
 The launcher's own menu entry (plain "Claude Desktop (Extended)") opens the list. You can also skip the list and start an instance directly with `--instance <name>` (e.g. `--instance work`), which is what an instance's own entries ("Claude (work)") do.
 
+## This fork (Windows only)
+
+Differences from the original launcher:
+
+- **Setup.exe.** Every build also makes `Claude_WebExtension_Launcher-<version>-Setup.exe`: it installs the launcher for the current user (no admin rights), adds the Start menu entry and optionally a desktop shortcut, and starts it. Claude itself and the extensions are downloaded by the launcher on its first run. Uninstall from Settings > Apps > Installed apps (the launcher registers itself there on its first start). The zip is still built: the launcher's self-updater uses it.
+- **Instance list extras.** Usage (5h / weekly), when each instance was last opened, and notes (a quick note shown in the list, and a longer Markdown one). Usage comes from the Launcher Usage Bridge extension (put its folder in `web-extensions`), or from Claude's own usage requests as a fallback.
+- **Skip updates.** *Launcher settings* has *Skip the launcher update check* and *Skip the Claude update check*. With the Claude one on, Claude is launched as it is: nothing is checked or downloaded, no admin prompt. If the launcher's patch has changed since, it is applied again to your installed version (see below).
+- **Skip a download in progress.** While a new Claude version downloads, a **Skip update** button cancels it and launches the version you have. (Not offered on the very first install, which has nothing to fall back on.)
+- **Patch without updating.** `--repatch` (or *Patch Claude again on the next launch* in the settings, which is cleared afterwards) applies the launcher's current patches (wrapper.js, content patches, version.dll) to the Claude you already have: no check, no download, same version. It works from the original `app.asar.backup` that every patch keeps in the install folder, builds into a new folder and only then switches to it, so a failure leaves the working install alone. Needs one UAC prompt. If the backup is missing (an install from a much older launcher), use `--force-update` once.
+- **The icon** is `resources/icons/app.ico`. `build-windows.ps1` regenerates the exe's icon resources from it on every build.
+
 ## Known limitations
 
 ### Multi-instance login requires using a code

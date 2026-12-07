@@ -23,6 +23,7 @@ type workerOptions struct {
 	installVersion string // Claude version to install; empty to leave Claude as is
 	installURL     string
 	packagePath    string // the package the launcher downloaded for installVersion
+	repatch        bool   // patch the installed Claude again, no download (see patcher.Repatch)
 	cowork         bool   // register the Cowork service (Windows)
 	uninstall      bool   // remove the patched Claude instead (see uninstall.go)
 	debug          bool
@@ -67,6 +68,15 @@ func runWorker(o workerOptions) int {
 		patcher.PrefetchedVersion = o.installVersion
 		if err := patcher.Install(o.installVersion, o.installURL); err != nil {
 			fmt.Printf("Installing Claude %s failed: %v\n", o.installVersion, err)
+			st.Report(status.StepPatch, status.Failed, err.Error())
+			exitCode = 1
+		} else {
+			st.Report(status.StepPatch, status.Done, "")
+		}
+	} else if o.repatch {
+		st.Report(status.StepPatch, status.Running, "")
+		if err := patcher.Repatch(); err != nil {
+			fmt.Printf("Patching the installed Claude again failed: %v\n", err)
 			st.Report(status.StepPatch, status.Failed, err.Error())
 			exitCode = 1
 		} else {

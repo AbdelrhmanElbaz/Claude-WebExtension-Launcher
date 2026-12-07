@@ -1,10 +1,13 @@
 package patcher
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"sync"
 )
 
 // DownloadProgress, when set, receives byte counts while Claude is being downloaded
@@ -19,12 +22,49 @@ var (
 	PrefetchedVersion string
 )
 
+// ErrDownloadCancelled is what a download returns after CancelDownload.
+var ErrDownloadCancelled = errors.New("download cancelled")
+
+var (
+	cancelMu       sync.Mutex
+	cancelDownload context.CancelFunc // the running download's, nil when there is none
+)
+
+// CancelDownload stops the download in progress, if any: it then fails with
+// ErrDownloadCancelled and its partial file is removed. Safe from any goroutine.
+func CancelDownload() {
+	cancelMu.Lock()
+	defer cancelMu.Unlock()
+	if cancelDownload != nil {
+		cancelDownload()
+	}
+}
+
 // downloadFile fetches url into dst, reporting progress through DownloadProgress.
 // A partial file is removed on failure.
 func downloadFile(url, dst string) error {
 	fmt.Printf("Downloading from: %s\n", url)
-	resp, err := http.Get(url)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancelMu.Lock()
+	cancelDownload = cancel
+	cancelMu.Unlock()
+	defer func() {
+		cancelMu.Lock()
+		cancelDownload = nil
+		cancelMu.Unlock()
+		cancel()
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
+		return fmt.Errorf("downloading: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ErrDownloadCancelled
+		}
 		return fmt.Errorf("downloading: %v", err)
 	}
 	defer resp.Body.Close()
@@ -46,6 +86,9 @@ func downloadFile(url, dst string) error {
 	}
 	if err != nil {
 		os.Remove(dst)
+		if ctx.Err() != nil {
+			return ErrDownloadCancelled
+		}
 		return fmt.Errorf("saving file: %v", err)
 	}
 	fmt.Printf("Downloaded: %s\n", dst)

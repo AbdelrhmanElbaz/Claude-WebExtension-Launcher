@@ -4,7 +4,7 @@
 # self-updater expects. On a pull request, a comment links them.
 #
 # Pushing a version tag (git tag v3.4.0 && git push origin v3.4.0) also creates a
-# draft release with the zips attached; it stays invisible to users and to the
+# draft release with the zip and Setup.exe attached; it stays invisible to users and to the
 # self-updater until it's published.
 name: Build
 
@@ -50,15 +50,20 @@ jobs:
         run: go vet ./... && go test ./...
         env:
           CGO_ENABLED: "1"
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
       - name: Build
         shell: pwsh
         run: ./build-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: builds/*.zip
+          path: |
+            builds/*.zip
+            builds/*-Setup.exe
           if-no-files-found: error
-          compression-level: 0 # already zipped
+          compression-level: 0 # already compressed
           retention-days: ${{ env.ARTIFACT_DAYS }}
 
 
@@ -112,7 +117,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*-Setup.exe --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/*.zip --draft --title "$GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*-Setup.exe --draft --title "$GITHUB_REF_NAME" --generate-notes
           fi

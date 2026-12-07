@@ -45,6 +45,7 @@ type Status struct {
 
 	title, detail *widget.Label
 	buttons       *fyne.Container
+	action        bool // buttons holds an action button (ShowAction); UI thread only
 
 	closed    chan struct{} // closed once the window is closing (or never opened)
 	closeOnce sync.Once
@@ -140,6 +141,34 @@ func (s *Status) DownloadProgress(done, total int64) {
 		if s.downloadNote != nil {
 			s.downloadNote.SetText(note)
 		}
+	})
+}
+
+// ShowAction shows a button under the checklist that runs onClick (once) when clicked,
+// e.g. "Skip update" while Claude downloads. HideAction removes it again.
+func (s *Status) ShowAction(label string, onClick func()) {
+	s.do(func() {
+		var btn *widget.Button
+		btn = widget.NewButton(label, func() {
+			btn.Disable()
+			go onClick()
+		})
+		s.buttons.Layout = layout.NewHBoxLayout()
+		s.buttons.Objects = []fyne.CanvasObject{btn}
+		s.buttons.Refresh()
+		s.action = true
+	})
+}
+
+// HideAction removes the button ShowAction showed.
+func (s *Status) HideAction() {
+	s.do(func() {
+		if !s.action {
+			return // the buttons are somebody else's (Ask)
+		}
+		s.action = false
+		s.buttons.Objects = nil
+		s.buttons.Refresh()
 	})
 }
 

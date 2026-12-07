@@ -304,6 +304,10 @@ type ClaudeUpdate struct {
 	URL       string
 	Needed    bool
 	Reason    string // why it's needed, for the log
+	// Repatch asks for the installed version to be patched again from the original
+	// app.asar kept in its folder (see Repatch), without downloading anything. Set by
+	// the launcher, never by CheckClaude.
+	Repatch bool
 }
 
 // CheckClaude compares the install with the latest release. A new version, a changed
@@ -349,6 +353,17 @@ func Install(version, url string) error {
 	os.WriteFile(filepath.Join(installBaseDir, "claude-version.txt"), []byte(version), 0644)
 	os.WriteFile(filepath.Join(installBaseDir, "patch-version.txt"), []byte(PatchVersion), 0644)
 	return nil
+}
+
+// InstalledVersion is the installed Claude's version, or "" if there is none.
+func InstalledVersion() string {
+	return readVersionFile("claude-version.txt")
+}
+
+// PatchOutdated reports whether the installed Claude was patched by an older
+// PatchVersion than this launcher's (i.e. the injections changed since).
+func PatchOutdated() bool {
+	return InstalledVersion() != "" && readVersionFile("patch-version.txt") != PatchVersion
 }
 
 // IsInstalled reports whether version is installed and patched with the current
