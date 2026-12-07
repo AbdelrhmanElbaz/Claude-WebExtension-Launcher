@@ -37,6 +37,7 @@ type window struct {
 	notes   map[string]*widget.Label // the current list's per-row notes, by instance name; UI thread only
 	details map[string]*widget.Label // the current list's usage/last opened lines; UI thread only
 	tick    sync.Once                // starts the details refresh once
+	lastAgo  map[string]*widget.Label // ...and how long ago it was
 	lastChat map[string]*widget.Label // the current list's "Last chat" lines; UI thread only
 	listContent   fyne.CanvasObject   // what showList put on screen, to tell if the list is still shown
 	recent        *Instance           // whose recent conversations are on screen, if any

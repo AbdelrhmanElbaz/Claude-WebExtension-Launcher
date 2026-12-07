@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the current version of the application
-const Version = "4.6.0"
+const Version = "4.6.1"
 
 // The main instance is the one used when --instance is not given. Only it shares
 // Cowork/Code sessions with the official install; other instances stay isolated (see

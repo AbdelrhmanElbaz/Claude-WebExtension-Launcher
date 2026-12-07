@@ -94,8 +94,8 @@ var sortChoices = []struct{ label, mode string }{
 // neighbouring rows are told apart at a glance. They follow the rows' position, so the
 // pattern stays the same whatever the sort.
 func rowShades(n int) []color.NRGBA {
-	dark := color.NRGBA{R: 0x1D, G: 0x1D, B: 0x1B, A: 0xFF}
-	light := color.NRGBA{R: 0x38, G: 0x37, B: 0x34, A: 0xFF}
+	dark := color.NRGBA{R: 0x22, G: 0x22, B: 0x20, A: 0xFF}
+	light := color.NRGBA{R: 0x2D, G: 0x2D, B: 0x2A, A: 0xFF}
 	shades := make([]color.NRGBA, n)
 	for i := range shades {
 		if i%2 == 0 {
@@ -143,6 +143,7 @@ func (w *window) showList() {
 	w.notes = map[string]*widget.Label{}
 	w.details = map[string]*widget.Label{}
 	w.lastChat = map[string]*widget.Label{}
+	w.lastAgo = map[string]*widget.Label{}
 	w.recent = nil
 	w.startDetailsRefresh()
 	list := w.inst.List()
@@ -232,16 +233,17 @@ func (w *window) autoRefresh(name string, delays ...time.Duration) {
 	}()
 }
 
-// lastChatText is the "Last chat" line of a row, or "" when there's nothing to show.
-func (w *window) lastChatText(name string) string {
+// lastChatParts is the title and the age of an account's latest conversation, or empty
+// strings when there's nothing to show.
+func (w *window) lastChatParts(name string) (title, ago string) {
 	if w.inst.Recent == nil {
-		return ""
+		return "", ""
 	}
 	chats, enabled := w.inst.Recent(name)
 	if !enabled || len(chats) == 0 {
-		return ""
+		return "", ""
 	}
-	return "Last chat: " + chats[0].Title + " (" + chats[0].Ago + ")"
+	return chats[0].Title, chats[0].Ago
 }
 
 func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
@@ -252,7 +254,6 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 	w.mu.Unlock()
 	w.notes[inst.Name] = note
 	note.Importance = widget.LowImportance
-	note.SizeName = theme.SizeNameCaptionText
 	note.Truncation = fyne.TextTruncateEllipsis
 	note.Hidden = note.Text == "" // so the name is centered next to the buttons
 
@@ -262,18 +263,22 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 		details.SetText(w.inst.Details(inst.Name))
 	}
 	details.Importance = widget.LowImportance
-	details.SizeName = theme.SizeNameCaptionText
 	details.Truncation = fyne.TextTruncateEllipsis
 	details.Hidden = details.Text == ""
 	w.details[inst.Name] = details
 
-	// The latest conversation of the account (from the Usage Bridge).
-	lastChat := widget.NewLabel(w.lastChatText(inst.Name))
-	lastChat.Importance = widget.LowImportance
-	lastChat.SizeName = theme.SizeNameCaptionText
-	lastChat.Truncation = fyne.TextTruncateEllipsis
-	lastChat.Hidden = lastChat.Text == ""
-	w.lastChat[inst.Name] = lastChat
+	// The latest conversation of the account (from the Usage Bridge): its title in the
+	// middle of the row and how long ago on its right. They're separate labels so a title
+	// in Arabic never swaps the places of the brackets or the age around it.
+	chatTitle, chatAgo := w.lastChatParts(inst.Name)
+	lastTitle := widget.NewLabel(chatTitle)
+	lastTitle.Truncation = fyne.TextTruncateEllipsis
+	lastAgo := widget.NewLabel(chatAgo)
+	lastAgo.Importance = widget.LowImportance
+	w.lastChat[inst.Name] = lastTitle
+	w.lastAgo[inst.Name] = lastAgo
+	lastTitle.Hidden, lastAgo.Hidden = chatTitle == "", chatTitle == ""
+	chat := container.NewBorder(nil, nil, nil, lastAgo, lastTitle)
 
 	// The quick note, on one line.
 	quickNote := widget.NewLabel("")
@@ -283,7 +288,6 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 	}
 	quickNote.TextStyle.Italic = true
 	quickNote.Importance = widget.LowImportance
-	quickNote.SizeName = theme.SizeNameCaptionText
 	quickNote.Truncation = fyne.TextTruncateEllipsis
 	quickNote.Hidden = quickNote.Text == ""
 
@@ -315,8 +319,8 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) fyne.CanvasObject {
 
 	// Labels pad their text, which on top of the box's gap would space the name and its
 	// note far apart: overlap that padding instead.
-	label := container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), name, details, lastChat, quickNote, note)
-	row := container.NewBorder(nil, nil, nil, container.NewCenter(buttons), container.NewVBox(layout.NewSpacer(), label, layout.NewSpacer()))
+	label := container.New(layout.NewCustomPaddedVBoxLayout(-theme.Padding()-theme.InnerPadding()), name, details, quickNote, note)
+	row := container.NewBorder(nil, nil, container.NewVBox(layout.NewSpacer(), label, layout.NewSpacer()), container.NewCenter(buttons), container.NewVBox(layout.NewSpacer(), chat, layout.NewSpacer()))
 	// Each row on its own shade of dark (see rowShades).
 	bg := canvas.NewRectangle(shade)
 	bg.CornerRadius = 8
@@ -337,7 +341,6 @@ func (w *window) showRecent(inst Instance) {
 		title.Truncation = fyne.TextTruncateEllipsis
 		ago := widget.NewLabel(c.Ago)
 		ago.Importance = widget.LowImportance
-		ago.SizeName = theme.SizeNameCaptionText
 		list.Add(container.NewBorder(nil, nil, nil, ago, title))
 		list.Add(widget.NewSeparator())
 	}
@@ -396,6 +399,7 @@ func (w *window) launch(name string) {
 			return
 		}
 		w.setNote(name, "Started")
+		time.AfterFunc(5*time.Second, func() { w.setNote(name, "") })
 		// Claude takes a while to load; read its usage and chats once it has.
 		w.autoRefresh(name, 12*time.Second, 30*time.Second)
 	})
@@ -535,9 +539,17 @@ func (w *window) startDetailsRefresh() {
 // refreshDetails rereads every row's details. UI thread only.
 func (w *window) refreshDetails() {
 	for name, l := range w.lastChat {
-		text := w.lastChatText(name)
-		l.SetText(text)
-		if text == "" {
+		title, ago := w.lastChatParts(name)
+		l.SetText(title)
+		if a := w.lastAgo[name]; a != nil {
+			a.SetText(ago)
+			if title == "" {
+				a.Hide()
+			} else {
+				a.Show()
+			}
+		}
+		if title == "" {
 			l.Hide()
 		} else {
 			l.Show()
