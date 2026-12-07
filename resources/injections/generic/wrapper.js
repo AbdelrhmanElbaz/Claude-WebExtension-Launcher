@@ -418,6 +418,9 @@ app.on("web-contents-created", (event, contents) => {
     // The launcher's instance list shows these numbers too: each reading is also written
     // to <LOCALAPPDATA>\ClaudeWebExtLauncher\usage\<instance>.json (see utils/usage.go).
     function writeUsageSnapshot() {
+        // A reading with no numbers (not signed in yet, a failed request) must not replace
+        // the last good one on disk: the list keeps showing it while the instance is closed.
+        if (typeof usage.fiveHour !== "number" && typeof usage.weekly !== "number") return;
         try {
             const dir = path.join(process.env.LOCALAPPDATA || app.getPath("appData"), "ClaudeWebExtLauncher", "usage");
             fs.mkdirSync(dir, { recursive: true });
@@ -438,8 +441,11 @@ app.on("web-contents-created", (event, contents) => {
     // Called from the CUT_USAGE console bridge (Launcher Usage Bridge extension).
     globalThis.__cutUsageBridge = data => {
         const num = v => (typeof v === "number" ? v : null);
-        usage.fiveHour = num(data?.limits?.session?.percentage);
-        usage.weekly = num(data?.limits?.weekly?.percentage);
+        const five = num(data?.limits?.session?.percentage);
+        const week = num(data?.limits?.weekly?.percentage);
+        if (five === null && week === null) return; // nothing read: keep what we have
+        usage.fiveHour = five;
+        usage.weekly = week;
         usage.fiveHourResetsAt = toMs(data?.limits?.session?.resetsAt);
         usage.weeklyResetsAt = toMs(data?.limits?.weekly?.resetsAt);
         writeUsageSnapshot();
