@@ -38,6 +38,9 @@ type Instances struct {
 	// at the bottom of the list). Its Apply runs on a background goroutine.
 	LauncherSettings func() *Setup
 
+	// CloseAll force-closes every open Claude (the button next to Launcher settings; it
+	// asks first). It runs on a background goroutine. Optional.
+	CloseAll func() error
 	// LastOpened returns the text of an instance's last opened column ("3 hours ago",
 	// "Open now"), or "" to leave it empty. It's asked again every few seconds while the
 	// list is shown, and runs on the UI thread, so it should only read small files.
@@ -201,11 +204,18 @@ func (w *window) showList() {
 	}
 	top := container.NewBorder(nil, nil, heading("Instances"), container.NewHBox(refresh, widget.NewLabel("Sort:"), picker))
 
-	settings := widget.NewButtonWithIcon("Launcher settings", theme.SettingsIcon(), w.showLauncherSettings)
+	settings := widget.NewButtonWithIcon("", theme.SettingsIcon(), w.showLauncherSettings)
+	bottomRight := container.NewHBox()
+	if w.inst.CloseAll != nil {
+		closeAll := widget.NewButtonWithIcon("", theme.MediaStopIcon(), w.showCloseAll)
+		closeAll.Importance = widget.DangerImportance
+		bottomRight.Add(closeAll)
+	}
+	bottomRight.Add(settings)
 	gutter := theme.Size(theme.SizeNameScrollBar) // keeps the rows clear of the scrollbar
 	content := screen(container.NewBorder(
 		top,
-		container.NewHBox(widget.NewButtonWithIcon("Add instance", theme.ContentAddIcon(), w.showAdd), layout.NewSpacer(), settings),
+		container.NewHBox(widget.NewButtonWithIcon("", theme.ContentAddIcon(), w.showAdd), layout.NewSpacer(), bottomRight),
 		nil, nil,
 		container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, gutter), table)),
 	))
@@ -592,6 +602,48 @@ func (w *window) showAdd() {
 		nil, nil,
 	)))
 	w.win.Canvas().Focus(field)
+}
+
+// showCloseAll asks before force-closing every open Claude. UI thread only.
+func (w *window) showCloseAll() {
+	var open []string
+	for _, inst := range w.inst.List() {
+		if w.inst.Running(inst.Name) {
+			open = append(open, inst.Display)
+		}
+	}
+	content := container.NewVBox(heading("Close all Claude?"))
+	if len(open) == 0 {
+		content.Add(dim("No Claude is open."))
+		w.win.SetContent(screen(container.NewBorder(content, container.NewHBox(widget.NewButton("Back", w.showList)), nil, nil)))
+		return
+	}
+	content.Add(dim(fmt.Sprintf("%d open: %s.", len(open), strings.Join(open, ", "))))
+	content.Add(dim("They're closed at once, so anything unsent in them is lost."))
+	problem := errorLabel()
+	content.Add(problem)
+	var closeBtn, cancel *widget.Button
+	closeBtn = widget.NewButtonWithIcon("Close all", theme.MediaStopIcon(), func() {
+		closeBtn.Disable()
+		cancel.Disable()
+		problem.SetText("Closing…")
+		w.background(func() {
+			err := w.inst.CloseAll()
+			time.Sleep(time.Second) // let the processes go before the list asks who's open
+			w.runOnUI(func() {
+				if err != nil {
+					closeBtn.Enable()
+					cancel.Enable()
+					problem.SetText(err.Error())
+					return
+				}
+				w.showList()
+			})
+		})
+	})
+	closeBtn.Importance = widget.DangerImportance
+	cancel = widget.NewButton("Cancel", w.showList)
+	w.win.SetContent(screen(container.NewBorder(content, container.NewHBox(closeBtn, cancel), nil, nil)))
 }
 
 // showDelete switches to the delete confirmation for inst. UI thread only.

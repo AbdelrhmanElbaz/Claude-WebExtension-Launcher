@@ -184,6 +184,7 @@ func instanceList() *gui.Instances {
 				}
 			})
 		},
+		CloseAll:   closeAllClaude,
 		LastOpened: instanceLastOpened,
 		Usage:      instanceUsage,
 		FontScales: func() map[string]int { return utils.LoadSettings().FontScales },
