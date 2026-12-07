@@ -41,6 +41,8 @@ type window struct {
 	listContent   fyne.CanvasObject        // what showList put on screen, to tell if the list is still shown
 	recent        *Instance                // whose recent conversations are on screen, if any
 	recentContent fyne.CanvasObject
+	shownOrder    string        // the instances' order as the current list shows them, to tell when it changed
+	closePopup    *widget.PopUp // the Close all popup while it's open; UI thread only
 
 	mu        sync.Mutex        // guards note and launching, which background jobs change
 	note      map[string]string // each instance's note, kept across list rebuilds

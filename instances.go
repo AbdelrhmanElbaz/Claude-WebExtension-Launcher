@@ -185,6 +185,7 @@ func instanceList() *gui.Instances {
 			})
 		},
 		CloseAll:   closeAllClaude,
+		CloseInstance: func(name string) error { return closeInstanceClaude(launchable(name)) },
 		LastOpened: instanceLastOpened,
 		Usage:      instanceUsage,
 		FontScales: func() map[string]int { return utils.LoadSettings().FontScales },

@@ -41,6 +41,9 @@ type Instances struct {
 	// CloseAll force-closes every open Claude (the button next to Launcher settings; it
 	// asks first). It runs on a background goroutine. Optional.
 	CloseAll func() error
+	// CloseInstance force-closes one instance (the stop button in its row; it asks
+	// first). It runs on a background goroutine. Optional.
+	CloseInstance func(name string) error
 	// LastOpened returns the text of an instance's last opened column ("3 hours ago",
 	// "Open now"), or "" to leave it empty. It's asked again every few seconds while the
 	// list is shown, and runs on the UI thread, so it should only read small files.
@@ -167,6 +170,7 @@ func (w *window) showList() {
 	// One table for all rows, so each column is as wide as its widest cell.
 	table := container.New(&tableLayout{cols: colCount, flex: colChat})
 	ordered, _ := sortedRows(list, mode)
+	w.shownOrder = orderKey(ordered)
 	for i, inst := range ordered {
 		for _, o := range w.listRow(inst, shades[i]) {
 			table.Add(o)
@@ -207,7 +211,8 @@ func (w *window) showList() {
 	settings := widget.NewButtonWithIcon("", theme.SettingsIcon(), w.showLauncherSettings)
 	bottomRight := container.NewHBox()
 	if w.inst.CloseAll != nil {
-		closeAll := widget.NewButtonWithIcon("", theme.MediaStopIcon(), w.showCloseAll)
+		closeAll := widget.NewButtonWithIcon("", theme.MediaStopIcon(), nil)
+		closeAll.OnTapped = func() { w.showCloseAll(closeAll) }
 		closeAll.Importance = widget.DangerImportance
 		bottomRight.Add(closeAll)
 	}
@@ -222,6 +227,52 @@ func (w *window) showList() {
 	w.listContent = content
 	w.win.SetContent(content)
 	w.refreshRows()
+}
+
+// orderKey is the instances' names in the order given, to compare two orders.
+func orderKey(rows []Instance) string {
+	names := make([]string, len(rows))
+	for i, r := range rows {
+		names[i] = r.Name
+	}
+	return strings.Join(names, "\x00")
+}
+
+// syncList brings the list on screen up to date: the rows are filled in place, and the
+// whole list is rebuilt only when the order changed (a rebuild jumps the scrolling back
+// to the top). Does nothing when another screen is shown. UI thread only.
+func (w *window) syncList() {
+	if w.listContent == nil || w.win.Content() != w.listContent {
+		return
+	}
+	mode := ""
+	if w.inst.Sort != nil {
+		mode = w.inst.Sort()
+	}
+	ordered, _ := sortedRows(w.inst.List(), mode)
+	if orderKey(ordered) != w.shownOrder {
+		w.showList()
+		return
+	}
+	w.refreshRows()
+}
+
+// stateSignature is everything the list shows that can change on its own: which
+// instances are open, when they were last opened, their usage and latest conversation.
+// (Not the "3 minutes ago" texts: they change with the clock, and the 30 second refresh
+// keeps them.) Two equal signatures mean the list is up to date.
+func (w *window) stateSignature() string {
+	var b strings.Builder
+	for _, inst := range w.inst.List() {
+		fmt.Fprintf(&b, "%s|%d|%.1f|%t|", inst.Name, inst.LastOpened, inst.Usage5h, w.inst.Running(inst.Name))
+		if w.inst.Usage != nil {
+			fmt.Fprintf(&b, "%v|", w.inst.Usage(inst.Name))
+		}
+		title, _ := w.lastChatParts(inst.Name)
+		b.WriteString(title)
+		b.WriteByte(';')
+	}
+	return b.String()
 }
 
 // reloadView redraws the list, or the recent conversations, if that's what is on screen
@@ -290,6 +341,7 @@ type rowView struct {
 	freeCell                      *fyne.Container
 	dot                           *canvas.Circle
 	freeText, freeSub             *widget.Label
+	stopBtn                       *widget.Button // closes just this instance; enabled while it's open
 }
 
 // partLabel is a label in one of the list's parts (its size follows that part's font
@@ -404,8 +456,15 @@ func (w *window) listRow(inst Instance, shade color.NRGBA) []fyne.CanvasObject {
 	if inst.Deletable {
 		deleteBtn = icon(theme.NewErrorThemedResource(theme.DeleteIcon()), func() { w.showDelete(inst) })
 	}
+	var stopBtn fyne.CanvasObject
+	if w.inst.CloseInstance != nil {
+		rv.stopBtn = widget.NewButtonWithIcon("", theme.NewErrorThemedResource(theme.MediaStopIcon()), nil)
+		rv.stopBtn.Importance = widget.LowImportance
+		rv.stopBtn.OnTapped = func() { w.showCloseOne(rv.stopBtn, inst) }
+		stopBtn = rv.stopBtn
+	}
 	launch := primaryButton("", theme.MediaPlayIcon(), func() { w.launch(inst.Name) })
-	buttons := container.NewHBox(slot(notesBtn, iconSize), slot(recentBtn, iconSize), slot(settingsBtn, iconSize), slot(deleteBtn, iconSize), launch)
+	buttons := container.NewHBox(slot(notesBtn, iconSize), slot(recentBtn, iconSize), slot(settingsBtn, iconSize), slot(deleteBtn, iconSize), slot(stopBtn, iconSize), launch)
 
 	// Each row on its own shade of dark (see rowShades).
 	bg := canvas.NewRectangle(shade)
@@ -430,6 +489,14 @@ func (w *window) fillRow(name string) {
 			l.Hide()
 		} else {
 			l.Show()
+		}
+	}
+
+	if rv.stopBtn != nil { // only an open instance can be closed
+		if w.inst.Running != nil && w.inst.Running(name) {
+			rv.stopBtn.Enable()
+		} else {
+			rv.stopBtn.Disable()
 		}
 	}
 
@@ -604,46 +671,121 @@ func (w *window) showAdd() {
 	w.win.Canvas().Focus(field)
 }
 
-// showCloseAll asks before force-closing every open Claude. UI thread only.
-func (w *window) showCloseAll() {
+// openNames returns the display names of the instances that are open now.
+func (w *window) openNames() []string {
 	var open []string
 	for _, inst := range w.inst.List() {
 		if w.inst.Running(inst.Name) {
 			open = append(open, inst.Display)
 		}
 	}
-	content := container.NewVBox(heading("Close all Claude?"))
-	if len(open) == 0 {
-		content.Add(dim("No Claude is open."))
-		w.win.SetContent(screen(container.NewBorder(content, container.NewHBox(widget.NewButton("Back", w.showList)), nil, nil)))
-		return
+	return open
+}
+
+// showCloseAll asks before force-closing every open Claude, in a small popup above the
+// button (like a tooltip) rather than a screen of its own. UI thread only.
+func (w *window) showCloseAll(anchor fyne.CanvasObject) {
+	open := w.openNames()
+	message := "No Claude is open."
+	if len(open) > 0 {
+		message = fmt.Sprintf("%d open: %s.\nThey're closed at once, so anything unsent in them is lost.", len(open), strings.Join(open, ", "))
 	}
-	content.Add(dim(fmt.Sprintf("%d open: %s.", len(open), strings.Join(open, ", "))))
-	content.Add(dim("They're closed at once, so anything unsent in them is lost."))
+	w.confirmClose(anchor, "Close all Claude?", message, len(open) > 0, w.inst.CloseAll, w.openNames)
+}
+
+// showCloseOne is the same popup for one instance (the stop button of its row).
+func (w *window) showCloseOne(anchor fyne.CanvasObject, inst Instance) {
+	running := w.inst.Running(inst.Name)
+	message := inst.Display + " isn't open."
+	if running {
+		message = "It's closed at once, so anything unsent in it is lost."
+	}
+	w.confirmClose(anchor, "Close "+inst.Display+"?", message, running,
+		func() error { return w.inst.CloseInstance(inst.Name) },
+		func() []string {
+			if w.inst.Running(inst.Name) {
+				return []string{inst.Display}
+			}
+			return nil
+		})
+}
+
+// confirmClose shows the small close popup above anchor (right edges lined up). With
+// canClose false there's only an OK button. closeFn runs on a background goroutine;
+// afterwards stillOpen says what is open, and anything left is reported in the popup.
+// UI thread only.
+func (w *window) confirmClose(anchor fyne.CanvasObject, title, message string, canClose bool, closeFn func() error, stillOpen func() []string) {
+	if old := w.closePopup; old != nil { // tapping the button again closes the popup
+		w.closePopup = nil
+		if old.Visible() { // (one tapped away is already hidden: open a fresh one)
+			old.Hide()
+			return
+		}
+	}
+	heading := widget.NewLabel(title)
+	heading.TextStyle.Bold = true
+	text := widget.NewLabel(message)
+	text.Wrapping = fyne.TextWrapWord
 	problem := errorLabel()
-	content.Add(problem)
-	var closeBtn, cancel *widget.Button
-	closeBtn = widget.NewButtonWithIcon("Close all", theme.MediaStopIcon(), func() {
-		closeBtn.Disable()
-		cancel.Disable()
-		problem.SetText("Closing…")
-		w.background(func() {
-			err := w.inst.CloseAll()
-			time.Sleep(time.Second) // let the processes go before the list asks who's open
-			w.runOnUI(func() {
-				if err != nil {
-					closeBtn.Enable()
-					cancel.Enable()
-					problem.SetText(err.Error())
-					return
-				}
-				w.showList()
+	var popup *widget.PopUp
+	dismiss := func() {
+		popup.Hide()
+		if w.closePopup == popup {
+			w.closePopup = nil
+		}
+	}
+
+	var buttons fyne.CanvasObject
+	if !canClose {
+		buttons = container.NewHBox(widget.NewButton("OK", dismiss))
+	} else {
+		var closeBtn, cancel *widget.Button
+		closeBtn = widget.NewButtonWithIcon("Close", theme.MediaStopIcon(), func() {
+			closeBtn.Disable()
+			cancel.Disable()
+			problem.SetText("Closing…")
+			w.background(func() {
+				err := closeFn()
+				time.Sleep(time.Second) // let the processes go before asking who's still open
+				left := stillOpen()
+				w.runOnUI(func() {
+					if err == nil && len(left) > 0 {
+						err = fmt.Errorf("still open: %s", strings.Join(left, ", "))
+					}
+					if err != nil {
+						closeBtn.Enable()
+						cancel.Enable()
+						problem.SetText(err.Error())
+						if w.closePopup == popup { // tapped away meanwhile: show the problem again
+							popup.Show()
+						}
+						return
+					}
+					dismiss()
+					w.syncList()
+				})
 			})
 		})
-	})
-	closeBtn.Importance = widget.DangerImportance
-	cancel = widget.NewButton("Cancel", w.showList)
-	w.win.SetContent(screen(container.NewBorder(content, container.NewHBox(closeBtn, cancel), nil, nil)))
+		closeBtn.Importance = widget.DangerImportance
+		cancel = widget.NewButton("Cancel", dismiss)
+		buttons = container.NewHBox(closeBtn, cancel)
+	}
+
+	body := container.NewVBox(heading, text, problem, buttons)
+	popup = widget.NewPopUp(container.NewStack(sizer(fyne.NewSize(300, 0)), container.NewPadded(body)), w.win.Canvas())
+	w.closePopup = popup
+
+	// Above the anchor, its right edge lined up with the anchor's; below it when
+	// there's no room above (a row near the top).
+	size := popup.MinSize()
+	popup.Resize(size)
+	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(anchor)
+	x := pos.X + anchor.Size().Width - size.Width
+	y := pos.Y - size.Height - theme.Padding()
+	if y < theme.Padding() {
+		y = pos.Y + anchor.Size().Height + theme.Padding()
+	}
+	popup.ShowAtPosition(fyne.NewPos(fyne.Max(x, theme.Padding()), y))
 }
 
 // showDelete switches to the delete confirmation for inst. UI thread only.
@@ -726,6 +868,24 @@ func (w *window) showLauncherSettings() {
 // wouldn't show until Refresh). Started once; it ends with the window.
 func (w *window) startDetailsRefresh() {
 	w.tick.Do(func() {
+		// Every couple of seconds, look for a change (an instance opened or closed, a new
+		// conversation, usage read) and show it at once, so nobody has to press Refresh.
+		go func() {
+			t := time.NewTicker(2 * time.Second)
+			defer t.Stop()
+			last := w.stateSignature()
+			for {
+				select {
+				case <-w.s.closed:
+					return
+				case <-t.C:
+					if sig := w.stateSignature(); sig != last {
+						last = sig
+						w.runOnUI(w.syncList)
+					}
+				}
+			}
+		}()
 		go func() {
 			t := time.NewTicker(30 * time.Second)
 			defer t.Stop()
